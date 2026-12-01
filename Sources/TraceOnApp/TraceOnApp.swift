@@ -4,6 +4,7 @@
 // on the Apple Silicon GPU; nothing leaves the machine.
 
 import SwiftUI
+import AppKit
 
 @main
 struct TraceOnApp: App {
@@ -17,10 +18,22 @@ struct TraceOnApp: App {
                 .frame(minWidth: 980, minHeight: 640)
                 .onAppear { appDelegate.viewModel = model }
         }
+        .windowToolbarStyle(.unified)
+        .defaultSize(width: 1180, height: 760)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("打开图片…") { appDelegate.viewModel?.openWithPanel() }
+                    .keyboardShortcut("o")
+            }
+            CommandGroup(replacing: .pasteboard) {
+                Button("粘贴图片") { appDelegate.viewModel?.pasteFromClipboard() }
+                    .keyboardShortcut("v")
+            }
+        }
         Settings {
             SettingsView()
                 .environmentObject(model)
-                .frame(width: 480)
+                .frame(width: 500)
         }
     }
 }
@@ -31,6 +44,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        if let w = NSApp.windows.first {
+            w.titlebarAppearsTransparent = true
+            w.isMovableByWindowBackground = true
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

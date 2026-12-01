@@ -4,6 +4,7 @@
 import Combine
 import Foundation
 import AppKit
+import UniformTypeIdentifiers
 import TraceOnKit
 
 enum AppPhase: Equatable {
@@ -24,6 +25,13 @@ final class ConverterViewModel: ObservableObject {
     @Published var rawText = ""
     @Published var svgText: String?
     @Published var tokensPerSecond: Double = 0
+    @Published var tokens = 0
+    /// Raw text snapshot refreshed at most every 100 ms (drives the WebKit preview).
+    @Published private(set) var previewText = ""
+    private var lastPreviewAt = Date.distantPast
+    /// Smoothes the live speed readout (raw per-step values are jittery).
+    @Published var displaySpeed: Double = 0
+    @Published private(set) var lastStats: GenerationStats?
     @Published var modelDirectory: URL {
         didSet { UserDefaults.standard.set(modelDirectory.path, forKey: "modelDirectory") }
     }
@@ -91,6 +99,21 @@ final class ConverterViewModel: ObservableObject {
         phase = .idle
     }
 
+    func openWithPanel() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg, .tiff, .bmp, .gif, .webP, .heic]
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        loadImage(url)
+    }
+
+    func pasteFromClipboard() {
+        if !paste(NSPasteboard.general) {
+            lastError = "剪贴板里没有图片"
+        }
+    }
+
     func loadImageData(_ data: Data) {
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("traceon-\(UUID().uuidString.prefix(8)).png")
@@ -140,6 +163,10 @@ final class ConverterViewModel: ObservableObject {
         rawText = ""
         svgText = nil
         tokensPerSecond = 0
+        displaySpeed = 0
+        tokens = 0
+        previewText = ""
+        lastStats = nil
         lastError = nil
 
         worker = Task { [weak self] in
@@ -155,8 +182,8 @@ final class ConverterViewModel: ObservableObject {
                                 switch event {
                                 case .encoded:
                                     continuation.yield(.encoded)
-                                case .delta(let text, _, let tps):
-                                    continuation.yield(.delta(text, tps))
+                                case .delta(let text, let n, let tps):
+                                    continuation.yield(.delta(text, n, tps))
                                 case .finished(_, let stats):
                                     continuation.yield(.finished(stats))
                                 case .started:
@@ -173,12 +200,20 @@ final class ConverterViewModel: ObservableObject {
                     switch event {
                     case .encoded:
                         self.phase = .decoding
-                    case .delta(let text, let tps):
+                    case .delta(let text, let n, let tps):
                         self.rawText += text
+                        self.tokens = n
+                        if Date().timeIntervalSince(self.lastPreviewAt) > 0.1 {
+                            self.lastPreviewAt = Date()
+                            self.previewText = self.rawText
+                        }
                         self.tokensPerSecond = tps
+                        self.displaySpeed = self.displaySpeed * 0.85 + tps * 0.15
                     case .finished(let stats):
+                        self.previewText = self.rawText
                         if let svg = SVGExtract.extract(from: self.rawText) {
                             self.svgText = svg
+                            self.lastStats = stats
                             self.phase = .done(stats)
                             self.refreshModelStatus()      // INT8 cache may have just been written
                             self.debugDump(svg, stats: stats)
@@ -197,9 +232,23 @@ final class ConverterViewModel: ObservableObject {
 
     enum StreamEvent {
         case encoded
-        case delta(String, Double)
+        case delta(String, Int, Double)
         case finished(GenerationStats)
         case failed(String)
+    }
+
+    /// What the preview should render right now: the finished SVG, or the
+    /// partial document while tokens stream in.
+    var previewSVG: String? {
+        if let svg = svgText { return svg }
+        if isBusy, !previewText.isEmpty { return SVGExtract.partialPreview(from: previewText) }
+        return nil
+    }
+
+    /// Rough progress for the decode phase (most diagrams close within ~1.5k tokens).
+    var decodeProgress: Double? {
+        guard case .decoding = phase else { return nil }
+        return min(1, Double(tokens) / 1500)
     }
 
     /// Test hook: `TRACEON_DEBUG_OUT=<path>` writes the result SVG there.

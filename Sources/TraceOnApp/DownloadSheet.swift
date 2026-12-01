@@ -62,7 +62,7 @@ struct DownloadSheet: View {
                         }
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .glassButtonStyle(prominent: true)
                 .disabled(running)
             }
         }
