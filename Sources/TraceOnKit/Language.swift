@@ -64,20 +64,20 @@ func causalMask(length: Int, offset: Int) -> MLXArray {
 // MARK: - Attention
 
 final class DeepseekAttention {
-    let qProj: Linear
-    let kProj: Linear
-    let vProj: Linear
-    let oProj: Linear
+    let qProj: QLinear
+    let kProj: QLinear
+    let vProj: QLinear
+    let oProj: QLinear
     let scale: Float
 
     init(bag: WeightBag, prefix: String) {
-        func lin(_ key: String, _ out: Int) -> Linear {
-            Linear(weight: bag.get(key), bias: nil)
+        func lin(_ key: String) -> QLinear {
+            QLinear(bag: bag, key: "\(prefix).\(key).weight", quantize: bag.quantizeLanguage)
         }
-        qProj = lin("\(prefix).q_proj.weight", SVGModelConfig.numAttentionHeads * SVGModelConfig.headDim)
-        kProj = lin("\(prefix).k_proj.weight", SVGModelConfig.numKeyValueHeads * SVGModelConfig.headDim)
-        vProj = lin("\(prefix).v_proj.weight", SVGModelConfig.numKeyValueHeads * SVGModelConfig.headDim)
-        oProj = lin("\(prefix).o_proj.weight", SVGModelConfig.hiddenSize)
+        qProj = lin("q_proj")
+        kProj = lin("k_proj")
+        vProj = lin("v_proj")
+        oProj = lin("o_proj")
         scale = pow(Float(SVGModelConfig.headDim), -0.5)
     }
 
@@ -105,14 +105,15 @@ final class DeepseekAttention {
 // MARK: - MLPs
 
 final class DeepseekMLP {
-    let gateProj: Linear
-    let upProj: Linear
-    let downProj: Linear
+    let gateProj: QLinear
+    let upProj: QLinear
+    let downProj: QLinear
 
     init(bag: WeightBag, prefix: String, hidden: Int, intermediate: Int) {
-        gateProj = Linear(weight: bag.get("\(prefix).gate_proj.weight"), bias: nil)
-        upProj = Linear(weight: bag.get("\(prefix).up_proj.weight"), bias: nil)
-        downProj = Linear(weight: bag.get("\(prefix).down_proj.weight"), bias: nil)
+        let q = bag.quantizeLanguage
+        gateProj = QLinear(bag: bag, key: "\(prefix).gate_proj.weight", quantize: q)
+        upProj = QLinear(bag: bag, key: "\(prefix).up_proj.weight", quantize: q)
+        downProj = QLinear(bag: bag, key: "\(prefix).down_proj.weight", quantize: q)
     }
 
     convenience init(bag: WeightBag, prefix: String) {
@@ -136,16 +137,38 @@ final class DeepseekMLP {
 
 /// Stacked expert weights (E, out, in) executed via gatherMM.
 final class SwitchLinear {
-    let weight: MLXArray          // (E, out, in)
+    let weight: MLXArray          // (E, out, in) BF16, or (E, out, in/4) uint32 when quantized
+    let scales: MLXArray?
+    let biases: MLXArray?
 
-    init(weight: MLXArray) {
-        self.weight = weight
+    /// Reads a stacked expert tensor; quantizes here unless the remap already
+    /// produced a quantized stack (scales/biases present in the bag).
+    init(bag: WeightBag, key: String) {
+        let weight = bag.get("\(key).weight")
+        if bag.quantizeLanguage {
+            if let s = bag.optional("\(key).scales") {
+                self.weight = weight; scales = s; biases = bag.optional("\(key).biases")
+            } else {
+                let (q, s, b) = MLX.quantized(weight, groupSize: 64, bits: 8, mode: .affine)
+                self.weight = q; scales = s; biases = b ?? MLXArray(0)
+            }
+        } else {
+            self.weight = weight; scales = nil; biases = nil
+        }
     }
+
+    var isQuantized: Bool { scales != nil }
 
     /// Explicit gather: `lhs` indexes x's flattened batch dims, `rhs` picks experts.
     func raw(_ x: MLXArray, rhs: MLXArray, lhs: MLXArray, sorted: Bool) -> MLXArray {
-        gatherMM(x, weight.transposed(0, 2, 1), lhsIndices: lhs.asType(.uint32),
-                 rhsIndices: rhs.asType(.uint32), sortedIndices: sorted)
+        if let scales {
+            return gatherQuantizedMM(x, weight, scales: scales, biases: biases,
+                                     lhsIndices: lhs.asType(.uint32), rhsIndices: rhs.asType(.uint32),
+                                     transpose: true, groupSize: 64, bits: 8, mode: .affine,
+                                     sortedIndices: sorted)
+        }
+        return gatherMM(x, weight.transposed(0, 2, 1), lhsIndices: lhs.asType(.uint32),
+                        rhsIndices: rhs.asType(.uint32), sortedIndices: sorted)
     }
 }
 
@@ -155,9 +178,9 @@ final class SwitchGLU {
     let downProj: SwitchLinear
 
     init(bag: WeightBag, prefix: String) {
-        gateProj = SwitchLinear(weight: bag.get("\(prefix).switch_mlp.gate_proj.weight"))
-        upProj = SwitchLinear(weight: bag.get("\(prefix).switch_mlp.up_proj.weight"))
-        downProj = SwitchLinear(weight: bag.get("\(prefix).switch_mlp.down_proj.weight"))
+        gateProj = SwitchLinear(bag: bag, key: "\(prefix).switch_mlp.gate_proj")
+        upProj = SwitchLinear(bag: bag, key: "\(prefix).switch_mlp.up_proj")
+        downProj = SwitchLinear(bag: bag, key: "\(prefix).switch_mlp.down_proj")
     }
 
     /// x: (N, D); indices: (N, K). Returns (N, K, D).
@@ -286,12 +309,12 @@ final class DeepseekDecoderLayer {
 // MARK: - Language model
 
 public final class DeepseekLanguageModel {
-    let embedWeight: MLXArray
+    let embed: QEmbedding
     let layers: [DeepseekDecoderLayer]
     let norm: RMN
 
     init(bag: WeightBag) {
-        embedWeight = bag.get("language.embed_tokens.weight")
+        embed = QEmbedding(bag: bag, key: "language.embed_tokens.weight", quantize: bag.quantizeLanguage)
         var ls: [DeepseekDecoderLayer] = []
         for i in 0..<SVGModelConfig.numHiddenLayers {
             ls.append(DeepseekDecoderLayer(bag: bag, layerIdx: i))
@@ -311,7 +334,7 @@ public final class DeepseekLanguageModel {
         if let e = inputsEmbeds {
             h = e
         } else {
-            h = embedLookup(embedWeight, inputIds!)
+            h = embed(inputIds!)
         }
 
         let mask: MLXArray?

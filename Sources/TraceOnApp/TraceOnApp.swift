@@ -34,7 +34,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        NSLog("[TraceOn] open urls: %@", urls.map(\.path))
         guard let url = urls.first else { return }
         viewModel?.loadImage(url)
         viewModel?.convert()          // opening a file with TraceOn starts a conversion

@@ -29,6 +29,16 @@ final class ConverterViewModel: ObservableObject {
     }
     @Published var modelStatus: String = ""
     @Published var modelBytes: Int64 = 0
+    @Published var precision: Precision {
+        didSet {
+            UserDefaults.standard.set(precision.rawValue, forKey: "precision")
+            if oldValue != precision {
+                generator = nil            // force a reload with the new precision
+                loadedFrom = nil
+            }
+            refreshModelStatus()
+        }
+    }
     @Published var showDownloader = false
     @Published var lastError: String?
 
@@ -41,23 +51,35 @@ final class ConverterViewModel: ObservableObject {
     init() {
         let saved = UserDefaults.standard.string(forKey: "modelDirectory")
         modelDirectory = saved.map { URL(fileURLWithPath: $0) } ?? ModelStore.defaultDirectory
+        if let p = UserDefaults.standard.string(forKey: "precision"), let v = Precision(rawValue: p) {
+            precision = v
+        } else {
+            precision = .int8          // 2× decode speed, ~half the memory
+        }
         refreshModelStatus()
     }
 
     func refreshModelStatus() {
         let v = ModelStore.validate(directory: modelDirectory)
         modelBytes = v.weightsBytes
-        if v.ok {
-            modelStatus = String(format: "权重就绪 · %.1f GB", Double(v.weightsBytes) / 1e9)
-        } else {
+        guard v.ok else {
             modelStatus = "缺少: " + v.missing.joined(separator: ", ")
+            return
+        }
+        let cache = UnlimitedSVGModel.int8CacheState(for: modelDirectory)
+        switch precision {
+        case .bf16:
+            modelStatus = String(format: "BF16 · %.1f GB", Double(v.weightsBytes) / 1e9)
+        case .int8:
+            modelStatus = cache.exists
+                ? String(format: "INT8 缓存就绪 · %.1f GB", Double(cache.bytes) / 1e9)
+                : "INT8 · 首次使用需转换（约 1 分钟）"
         }
     }
 
     // MARK: - Image intake
 
     func loadImage(_ url: URL) {
-        NSLog("[TraceOn] loadImage %@", url.path)
         guard let image = NSImage(contentsOf: url) else {
             lastError = "无法读取图片：\(url.lastPathComponent)"
             return
@@ -113,7 +135,6 @@ final class ConverterViewModel: ObservableObject {
     }
 
     func convert() {
-        NSLog("[TraceOn] convert, image=%@", imageURL?.path ?? "nil")
         guard let url = imageURL else { return }
         worker?.cancel()
         rawText = ""
@@ -159,6 +180,7 @@ final class ConverterViewModel: ObservableObject {
                         if let svg = SVGExtract.extract(from: self.rawText) {
                             self.svgText = svg
                             self.phase = .done(stats)
+                            self.refreshModelStatus()      // INT8 cache may have just been written
                             self.debugDump(svg, stats: stats)
                         } else {
                             self.phase = .failed("模型输出了 \(self.rawText.count) 字符但未闭合 SVG。图表类图片效果最好，可重试一次。")
@@ -204,12 +226,11 @@ final class ConverterViewModel: ObservableObject {
         loadedFrom = nil
         phase = .loadingModel("读取权重…")
         let dir = modelDirectory
+        let prec = precision
         let gen = try await Task.detached(priority: .userInitiated) { () -> SVGGenerator in
-            NSLog("[TraceOn] loading model from %@", dir.path)
             MLX.GPU.set(cacheLimit: 512 * 1024 * 1024)
-            let model = try UnlimitedSVGModel.load(modelDir: dir) { msg in NSLog("[TraceOn] %@", msg) }
+            let model = try UnlimitedSVGModel.load(modelDir: dir, precision: prec) { _ in }
             let tok = try TraceOnTokenizer(modelDir: dir)
-            NSLog("[TraceOn] model ready")
             return SVGGenerator(model: model, tokenizer: tok)
         }.value
         generator = gen

@@ -8,16 +8,14 @@
 
 ![architecture](docs/architecture.svg)
 
-## 性能（Apple M2 · 16 GB · BF16 · Release）
+## 性能（Apple M2 · 16 GB · Release）
 
-| 阶段 | 耗时 |
-|---|---|
-| 模型加载（mmap + 专家重堆叠） | 2.5–5 s |
-| 视觉编码（SAM-B + DeepCLIP，2048² 输入） | 5.5–6 s |
-| Prefill（1060 token） | 1.6 s |
-| 解码 | 45–58 tok/s，流水线模式 |
+| 精度 | 模型加载 | 视觉编码 | Prefill | 解码 | 峰值统一内存 |
+|---|---|---|---|---|---|
+| BF16 | 2.5–5 s | 5.5 s | 1.6 s | 45–58 tok/s | ~8.2 GB |
+| **INT8（默认）** | 1.9 s（缓存后） | 5.5 s | 1.7 s | **93–102 tok/s** | ~5–6 GB |
 
-峰值统一内存约 8.2 GB。M1/M2 16 GB 可跑，24 GB 以上更从容。与参考 MLX 实现（Python）的解码速度持平。
+INT8 首次使用时把语言模型 + LM 头量化并缓存到模型目录下的 `traceon-int8/`（约 3.7 GB，一次性约 10 s），之后直接加载；视觉编码器始终为 BF16。M1/M2 16 GB 可跑，24 GB 以上更从容。BF16 解码速度与参考 MLX 实现（Python）持平。
 
 ### 与参考实现的数值对齐
 
@@ -33,7 +31,9 @@ git clone https://github.com/you/traceon && cd traceon
 open dist/TraceOn.app
 ```
 
-首次启动会提示下载权重（约 6.7 GB，Hugging Face 或 ModelScope 镜像，支持断点续传）。也可以在「模型」菜单里指向一个已有的 checkpoint 目录（包含 `model-00001-of-000001.safetensors`、`tokenizer.json`、`tokenizer_config.json`、`config.json`）。
+首次启动会提示下载权重（约 6.7 GB，Hugging Face 或 ModelScope 镜像，支持断点续传）。也可以在「模型」菜单里指向一个已有的 checkpoint 目录（包含 `model-00001-of-000001.safetensors`、`tokenizer.json`、`tokenizer_config.json`、`config.json`）。需要 macOS 14+ 与 Apple Silicon。
+
+命令行默认 BF16，加 `--int8` 启用 INT8（同样会生成并复用缓存）。
 
 ### 方式二：命令行
 
@@ -88,6 +88,8 @@ Sources/
 - **像素级预处理对齐**：Pillow BICUBIC 的核函数、uint8 裁剪取整、放大不加宽核；CoreGraphics 用图像自带色彩空间避免色彩匹配。与参考实现的像素 MAE 为 1.9e-5
 - **MoE 路由**：prefill 时按专家 ID 排序后 `gatherMM`（访存合并），解码时走无序路径；首步 logits 与参考对齐
 - **流水线解码**：下一步的 GPU 计算在消费当前 token 之前排队（`asyncEval`），GPU 不空转
+- **INT8 量化**：语言模型线性层 / 嵌入 / 专家栈按 64 组仿射量化，专家逐个量化后再堆叠避免 BF16 全量物化；转换结果缓存为 safetensors，之后加载不持有 BF16 副本
+- **参考实现对拍**：`TraceOnCheck` 工具可导出视觉特征与首步 logits（.npy），用于与 Python MLX 参考实现逐层比对
 - **SAM 全局注意力**：16384 token 的相对位置偏置按 1024 查询分块，控制峰值显存
 
 ## 与上游的关系
@@ -99,13 +101,13 @@ Sources/
 ## 已知限制
 
 - 仅 Apple Silicon（需要 Metal）；macOS 14+
-- BF16 权重常驻约 8 GB 统一内存
 - 自然照片效果差（SSIM 0.36），这是模型能力边界
 - 长输出偶尔重复循环不闭合；客户端会提示未闭合并建议重试
+- INT8 相比 BF16 偶有路径分叉（仍为合法 SVG），追求与官方完全一致时切回 BF16
 
 ## 路线图
 
-- [ ] INT8 量化（内存 ~5 GB，解码提速约 1.5×）
+- [x] INT8 量化（解码 ~2×，内存减半）
 - [ ] 批量队列 / Finder 快速操作
 - [ ] PNG / PDF 导出
 - [ ] 按图片类型自动调节温度的重试策略

@@ -27,6 +27,7 @@ var args = Array(CommandLine.arguments.dropFirst())
 var modelDir = URL(fileURLWithPath: "DL")
 var outDir = URL(fileURLWithPath: "output")
 var maxTokens = SVGModelConfig.defaultMaxTokens
+var precision = Precision.bf16
 var images: [String] = []
 var stream = true
 
@@ -37,11 +38,12 @@ while let arg = args.first {
     case "--out": outDir = URL(fileURLWithPath: argValue(arg, &args))
     case "--max-tokens": maxTokens = Int(argValue(arg, &args)) ?? maxTokens
     case "--no-stream": stream = false
+    case "--int8": precision = .int8
     default: images.append(arg)
     }
 }
 guard !images.isEmpty else {
-    fail("用法: svgtrace <image...> --model <checkpoint-dir> [--out dir] [--max-tokens N] [--no-stream]")
+    fail("用法: svgtrace <image...> --model <checkpoint-dir> [--out dir] [--max-tokens N] [--int8] [--no-stream]")
 }
 try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
@@ -49,7 +51,7 @@ try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories:
 MLX.GPU.set(cacheLimit: 512 * 1024 * 1024)
 
 let t0 = Date()
-let model = try UnlimitedSVGModel.load(modelDir: modelDir) { msg in
+let model = try UnlimitedSVGModel.load(modelDir: modelDir, precision: precision) { msg in
     log(msg)
 }
 let tokenizer = try TraceOnTokenizer(modelDir: modelDir)

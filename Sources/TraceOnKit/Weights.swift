@@ -6,8 +6,11 @@ import MLX
 /// Wraps a flat [String: MLXArray] dictionary and hands out tensors while
 /// tracking consumption so loading can fail loudly on missing/unused keys.
 public final class WeightBag {
-    public let weights: [String: MLXArray]
+    public private(set) var weights: [String: MLXArray]
     private(set) var consumed: Set<String> = []
+    /// When true, language-model linears / experts / embeddings are quantized to
+    /// INT8 (group 64) as they are read.
+    public var quantizeLanguage = false
 
     public init(_ weights: [String: MLXArray]) {
         self.weights = weights
@@ -35,6 +38,9 @@ public final class WeightBag {
         guard weights[key] != nil else { return nil }
         return get(key)
     }
+
+    /// Drops all held tensors (after the model has been constructed).
+    public func release() { weights.removeAll() }
 
     /// Keys not yet consumed — non-empty means checkpoint/layout mismatch.
     public var remaining: [String] { weights.keys.sorted().filter { !consumed.contains($0) } }
