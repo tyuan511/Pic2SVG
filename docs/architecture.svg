@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="230" viewBox="0 0 980 230" font-family="-apple-system,PingFang SC,sans-serif">
+  <defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0L8,4L0,8z" fill="#8a93a6"/></marker></defs>
+  <rect width="980" height="230" rx="14" fill="#0d1117"/>
+  <g font-size="13" fill="#e6edf3" text-anchor="middle">
+    <g><rect x="20" y="70" width="120" height="90" rx="10" fill="#1c2330" stroke="#3d4a63"/><text x="80" y="108">图片</text><text x="80" y="128" font-size="11" fill="#8b98a9">PNG/JPG</text></g>
+    <g><rect x="165" y="70" width="140" height="90" rx="10" fill="#1c2330" stroke="#3d4a63"/><text x="235" y="100">预处理</text><text x="235" y="118" font-size="11" fill="#8b98a5">2048² · [-1,1]</text><text x="235" y="136" font-size="11" fill="#8b98a5">Pillow-BICUBIC 对齐</text></g>
+    <g><rect x="330" y="70" width="130" height="90" rx="10" fill="#12261a" stroke="#2ea043"/><text x="395" y="100">SAM ViT-B</text><text x="395" y="118" font-size="11" fill="#7ea88d">32×32×1024</text><text x="395" y="136" font-size="11" fill="#7ea88d">窗口 + 全局注意力</text></g>
+    <g><rect x="485" y="70" width="130" height="90" rx="10" fill="#12261a" stroke="#2ea043"/><text x="550" y="100">DeepCLIP-L</text><text x="550" y="118" font-size="11" fill="#7ea88d">1024 patch + CLS</text><text x="550" y="136" font-size="11" fill="#7ea88d">24 层 quickGELU</text></g>
+    <g><rect x="640" y="70" width="130" height="90" rx="10" fill="#131f33" stroke="#388bfd"/><text x="705" y="100">Projector</text><text x="705" y="118" font-size="11" fill="#7ba3cf">2048 → 1280</text><text x="705" y="136" font-size="11" fill="#7ba3cf">2D tile → 1057 token</text></g>
+    <g><rect x="795" y="20" width="165" height="90" rx="10" fill="#1c2330" stroke="#8b5cf6"/><text x="877" y="50">DeepseekV2 MoE</text><text x="877" y="68" font-size="11" fill="#8b98a5">12 层 · 64 专家取 6</text><text x="877" y="86" font-size="11" fill="#8b98a5">KV cache · gatherMM</text></g>
+    <g><rect x="795" y="130" width="165" height="80" rx="10" fill="#251a12" stroke="#d29922"/><text x="877" y="162">流式 SVG</text><text x="877" y="180" font-size="11" fill="#8b98a5">WebKit 实时预览</text><text x="877" y="196" font-size="11" fill="#8b98a5">&lt;/svg&gt; 停止 · 校验</text></g>
+  </g>
+  <g stroke="#8a93a6" stroke-width="1.5" fill="none" marker-end="url(#a)">
+    <path d="M140,115 L163,115"/><path d="M305,115 L328,115"/><path d="M460,115 L483,115"/><path d="M615,115 L638,115"/>
+    <path d="M770,110 C790,110 780,65 793,65"/><path d="M877,110 L877,128"/>
+  </g>
+  <text x="20" y="30" font-size="14" fill="#8b98a9" font-family="-apple-system,PingFang SC,sans-serif">TraceOn · 纯 Swift + MLX(Metal) · 全程本地</text>
+</svg>

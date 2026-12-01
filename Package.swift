@@ -1,0 +1,45 @@
+// swift-tools-version:5.10
+import PackageDescription
+
+let package = Package(
+    name: "TraceOn",
+    platforms: [
+        .macOS(.v14)
+    ],
+    products: [
+        .library(name: "TraceOnKit", targets: ["TraceOnKit"]),
+        .executable(name: "svgtrace", targets: ["TraceOnCLI"]),
+        .executable(name: "TraceOnApp", targets: ["TraceOnApp"]),
+    ],
+    dependencies: [
+        // MLX Swift (Metal inference)
+        .package(url: "https://github.com/ml-explore/mlx-swift", from: "0.33.0"),
+        // Hugging Face tokenizers (tokenizer.json)
+        .package(url: "https://github.com/huggingface/swift-transformers", from: "1.4.0"),
+        // Pin: latest 1.3.x needs experimental features this toolchain doesn't enable
+        .package(url: "https://github.com/apple/swift-collections.git", .exact("1.2.1")),
+    ],
+    targets: [
+        .target(
+            name: "TraceOnKit",
+            dependencies: [
+                .product(name: "MLX", package: "mlx-swift"),
+                .product(name: "MLXNN", package: "mlx-swift"),
+                .product(name: "MLXFast", package: "mlx-swift"),
+                .product(name: "Tokenizers", package: "swift-transformers"),
+            ]
+        ),
+        .executableTarget(
+            name: "TraceOnCLI",
+            dependencies: ["TraceOnKit"]
+        ),
+        .executableTarget(
+            name: "TraceOnApp",
+            dependencies: ["TraceOnKit"]
+        ),
+        .executableTarget(
+            name: "TraceOnCheck",
+            dependencies: ["TraceOnKit"]
+        ),
+    ]
+)
