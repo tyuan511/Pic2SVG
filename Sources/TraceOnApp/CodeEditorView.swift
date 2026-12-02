@@ -6,6 +6,7 @@ import SwiftUI
 
 struct CodeEditorView: View {
     @ObservedObject var doc: SVGDocumentModel
+    @ObservedObject private var l10n = L10n.shared
 
     @State private var draft = ""
     @State private var errorMessage: String?
@@ -26,7 +27,7 @@ struct CodeEditorView: View {
                             .foregroundStyle(.red)
                             .lineLimit(1)
                     } else {
-                        Text(isDirty ? "未应用修改" : "XML 有效")
+                        Text(isDirty ? L10n.s("未应用修改", "Unsaved edits") : L10n.s("XML 有效", "Valid XML"))
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
@@ -34,7 +35,9 @@ struct CodeEditorView: View {
 
                 Spacer()
 
-                Text("\(draft.components(separatedBy: "\n").count) 行 · \(ByteCountFormatter.string(fromByteCount: Int64(draft.utf8.count), countStyle: .file))")
+                let lineCount = draft.components(separatedBy: "\n").count
+                let byteStr = ByteCountFormatter.string(fromByteCount: Int64(draft.utf8.count), countStyle: .file)
+                Text(L10n.s("\(lineCount) 行 · \(byteStr)", "\(lineCount) lines · \(byteStr)"))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.tertiary)
 
@@ -44,12 +47,12 @@ struct CodeEditorView: View {
                     copied = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                 } label: {
-                    Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    Label(copied ? L10n.s("已复制", "Copied") : L10n.s("复制", "Copy"), systemImage: copied ? "checkmark" : "doc.on.doc")
                 }
                 .controlSize(.small)
 
                 if isDirty {
-                    Button("还原") {
+                    Button(L10n.s("还原", "Revert")) {
                         draft = doc.cleanSVG
                         errorMessage = nil
                         isDirty = false
@@ -57,7 +60,7 @@ struct CodeEditorView: View {
                     .controlSize(.small)
                 }
 
-                Button("应用到画布") {
+                Button(L10n.s("应用到画布", "Apply to Canvas")) {
                     applyChanges()
                 }
                 .buttonStyle(.borderedProminent)
@@ -90,13 +93,13 @@ struct CodeEditorView: View {
 
     private func validateQuick(_ xml: String) {
         guard !xml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            errorMessage = "SVG 内容不能为空"
+            errorMessage = L10n.s("SVG 内容不能为空", "SVG content cannot be empty")
             return
         }
         do {
             let parsed = try XMLDocument(xmlString: xml, options: [])
             if parsed.rootElement()?.name != "svg" {
-                errorMessage = "根节点必须是 <svg>"
+                errorMessage = L10n.s("根节点必须是 <svg>", "Root element must be <svg>")
             } else {
                 errorMessage = nil
             }

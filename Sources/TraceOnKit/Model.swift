@@ -78,7 +78,10 @@ public final class UnlimitedSVGModel {
             throw TraceOnError.badCheckpoint("config.json 必须是 JSON 对象")
         }
         guard config["model_type"] as? String == "deepseekocr" else { return nil }
-        guard let quantization = config["quantization"] as? [String: Any],
+        guard let rawQuantization = config["quantization"] else {
+            return .bf16
+        }
+        guard let quantization = rawQuantization as? [String: Any],
               quantization["group_size"] as? Int == 64,
               quantization["mode"] as? String == "affine" else {
             throw TraceOnError.badCheckpoint("预量化模型需要使用 group 64 仿射量化")
@@ -121,14 +124,15 @@ public final class UnlimitedSVGModel {
                             progress: ((String) -> Void)? = nil) throws -> UnlimitedSVGModel {
         let primary = modelDir.appendingPathComponent("model-00001-of-000001.safetensors")
         let fallback = modelDir.appendingPathComponent("model.safetensors")
-        if let packedPrecision = try prequantizedPrecision(modelDir: modelDir) {
-            guard FileManager.default.fileExists(atPath: fallback.path) else {
-                throw TraceOnError.missingFile(fallback.path)
+        if let mlxPrecision = try prequantizedPrecision(modelDir: modelDir) {
+            let rawArrays = try loadMLXWeightFiles(modelDir: modelDir, fallback: fallback,
+                                                   precision: mlxPrecision, progress: progress)
+            var arrays = try remapMLXWeights(rawArrays, quantizedExpertBits: mlxPrecision == .bf16 ? nil : mlxPrecision.expertBits)
+            if mlxPrecision == .bf16 {
+                arrays = castVisionWeights(arrays, to: visionDType)
             }
-            progress?("读取 Xylolabs MLX \(packedPrecision.expertBits)-bit 预量化权重…")
-            let arrays = try remapPrequantizedMLX(MLX.loadArrays(url: fallback), expertBits: packedPrecision.expertBits)
             return modelFromQuantizedWeights(arrays, dtype: dtype, visionDType: visionDType,
-                                             precision: packedPrecision, progress: progress)
+                                             precision: mlxPrecision, progress: progress)
         }
 
         let shard = FileManager.default.fileExists(atPath: primary.path) ? primary : fallback
@@ -246,9 +250,32 @@ public final class UnlimitedSVGModel {
         return model
     }
 
+    private static func loadMLXWeightFiles(modelDir: URL, fallback: URL,
+                                           precision: Precision, progress: ((String) -> Void)?) throws -> [String: MLXArray] {
+        let label = precision == .bf16 ? "BF16" : "\(precision.expertBits)-bit 预量化"
+        progress?("读取 Xylolabs MLX \(label) 权重…")
+        if FileManager.default.fileExists(atPath: fallback.path) {
+            return try MLX.loadArrays(url: fallback)
+        }
+        let entries = try FileManager.default.contentsOfDirectory(at: modelDir, includingPropertiesForKeys: nil)
+        let shards = entries
+            .filter { $0.lastPathComponent.hasPrefix("model-") && $0.pathExtension == "safetensors" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        guard !shards.isEmpty else {
+            throw TraceOnError.missingFile(fallback.path)
+        }
+        var merged: [String: MLXArray] = [:]
+        for shard in shards {
+            for (k, v) in try MLX.loadArrays(url: shard) {
+                merged[k] = v
+            }
+        }
+        return merged
+    }
+
     /// mlx-vlm has already stacked the experts and put convolution filters in
-    /// MLX layout. Keep the packed tensors intact and translate only the keys.
-    private static func remapPrequantizedMLX(_ weights: [String: MLXArray], expertBits: Int) throws -> [String: MLXArray] {
+    /// MLX layout. Keep the tensors intact and translate only the keys.
+    private static func remapMLXWeights(_ weights: [String: MLXArray], quantizedExpertBits: Int?) throws -> [String: MLXArray] {
         let languagePrefix = "language_model.model."
         let headPrefix = "language_model.lm_head."
         let projectorPrefix = "projector.layers."
@@ -270,6 +297,10 @@ public final class UnlimitedSVGModel {
             guard converted.updateValue(array, forKey: target) == nil else {
                 throw TraceOnError.badCheckpoint("重复权重键 \(target)")
             }
+        }
+
+        guard let expertBits = quantizedExpertBits else {
+            return converted
         }
 
         var quantizedModules = ["language.embed_tokens", "lm_head"]

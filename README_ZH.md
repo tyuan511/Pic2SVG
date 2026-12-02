@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/images/logo.png" alt="TraceOn Logo" width="128" />
+
 # TraceOn
 
 *基于 Baidu Unlimited-SVG 的 macOS 原生图片矢量化客户端 —— 纯 Swift + MLX（Apple Silicon）本地推理，无需 Python。*
@@ -35,6 +37,7 @@
 - **原图 / SVG 实时对比** — 切换到「对比」模式，支持左右卷帘滑块与可调透明度的叠层对比，直观核对矢量化还原度。
 - **实时 SVG XML 代码编辑器** — 内置等宽字体「代码」视图，提供实时 XML 语法校验与一键应用回画布。
 - **内置模型管理与多格式导出** — 支持一键下载预量化 MLX 模型（`4-bit` 约 2.71 GB / `8-bit` 约 3.92 GB，支持 `hf-mirror.com` 与 `huggingface.co` 断点续传），也可直接加载官方 `baidu/Unlimited-SVG` 权重（支持 `INT4` / `INT8` / `BF16`）。支持保存 `.svg`、复制 XML 代码或导出 `1×` / `2× Retina` / `3×` PNG。
+- **中英文双语界面（EN / 中文）** — 默认跟随 macOS 系统语言，也可在「设置」或工具栏菜单中一键即时切换英文 / 简体中文，无需重启客户端。
 
 > [!NOTE]
 > Unlimited-SVG 最擅长的场景是**图表、系统架构图、流程图、UI 截图、线稿、Logo 与带文字标注的图形**。自然风景/人物照片并非该模型的目标场景。
@@ -62,7 +65,7 @@
 
 ### 运行环境要求
 
-- 搭载 **Apple Silicon** 的 Mac（M1 / M2 / M3 / M4 及以上，需要 Metal）
+- **仅支持 Apple Silicon（ARM64）Mac**（M1 / M2 / M3 / M4 及以上，需要 Metal GPU；**不支持 Intel x86_64 Mac**，因为 MLX 依赖 Apple Silicon 统一内存架构）
 - **macOS 15.0+**
 - 推荐 **16 GB 及以上统一内存**使用 `8-bit` / `INT8` 模型（8 GB 内存 Mac 可使用 `4-bit`）
 

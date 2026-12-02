@@ -17,10 +17,10 @@ enum CanvasMode: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .svg: return "矢量"
-        case .compare: return "对比"
-        case .source: return "原图"
-        case .code: return "代码"
+        case .svg: return L10n.s("矢量", "Vector")
+        case .compare: return L10n.s("对比", "Compare")
+        case .source: return L10n.s("原图", "Source")
+        case .code: return L10n.s("代码", "Code")
         }
     }
 
@@ -40,8 +40,8 @@ enum CompareStyle: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .split: return "卷帘"
-        case .overlay: return "叠层"
+        case .split: return L10n.s("卷帘", "Split")
+        case .overlay: return L10n.s("叠层", "Overlay")
         }
     }
 }
@@ -55,9 +55,9 @@ enum CanvasBackground: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .checkerboard: return "透明格"
-        case .light: return "浅色"
-        case .dark: return "深色"
+        case .checkerboard: return L10n.s("透明格", "Grid")
+        case .light: return L10n.s("浅色", "Light")
+        case .dark: return L10n.s("深色", "Dark")
         }
     }
 
@@ -186,6 +186,7 @@ struct SVGCanvasView: NSViewRepresentable {
         private var lastOverlayOpacity: Double = -1
         private var lastBackground: CanvasBackground?
         private var lastDarkChrome: Bool?
+        private var lastSourceLabel: String?
         private var lastSelectedID: String? = "__unset__"
         private var lastHoveredID: String? = "__unset__"
         private var lastDims: String = ""
@@ -203,12 +204,15 @@ struct SVGCanvasView: NSViewRepresentable {
             guard isLoaded, let wv = webView else { return }
 
             let dims = "\(Int(parent.canvasWidth))x\(Int(parent.canvasHeight))"
-            if force || lastDarkChrome != parent.isDarkChrome || lastBackground != parent.background {
+            let sourceLabel = L10n.s("原图", "Original")
+            if force || lastDarkChrome != parent.isDarkChrome || lastBackground != parent.background || lastSourceLabel != sourceLabel {
                 lastDarkChrome = parent.isDarkChrome
                 lastBackground = parent.background
+                lastSourceLabel = sourceLabel
                 callJS(wv, "setTheme", [
                     "darkChrome": parent.isDarkChrome,
-                    "background": parent.background.rawValue
+                    "background": parent.background.rawValue,
+                    "sourceLabel": sourceLabel
                 ])
             }
 
@@ -878,10 +882,13 @@ struct SVGCanvasView: NSViewRepresentable {
 
       // Bridge API
       window.TraceCanvas = {
-        setTheme({ darkChrome, background }) {
+        setTheme({ darkChrome, background, sourceLabel }) {
           document.body.classList.toggle('dark', !!darkChrome);
           artboard.classList.remove('bg-checkerboard', 'bg-light', 'bg-dark');
           artboard.classList.add(`bg-${background || 'checkerboard'}`);
+          if (sourceLabel) {
+            pillLeft.textContent = sourceLabel;
+          }
         },
         setSourceImage({ dataURL, width, height }) {
           state.hasSource = !!dataURL;

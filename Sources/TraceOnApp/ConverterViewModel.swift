@@ -25,6 +25,7 @@ final class ConverterViewModel: ObservableObject {
     let history = HistoryStore()
     let canvasController = SVGCanvasController()
     let downloader = ModelDownloader()
+    var updater = UpdateManager()
 
     // Document & workspace state
     @Published var phase: AppPhase = .idle
@@ -114,6 +115,12 @@ final class ConverterViewModel: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
+        updater.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+
+        updater.startDailyCheckLoop()
+
         L10n.shared.$preference
             .dropFirst()
             .sink { [weak self] _ in
@@ -186,8 +193,11 @@ final class ConverterViewModel: ObservableObject {
                 ? L10n.s("模型未下载", "Model missing")
                 : L10n.s("缺少 ", "Missing ") + info.missing.joined(separator: L10n.s("、", ", "))
         } else if let fixed = info.fixedPrecision {
-            let bits = fixed == .int4experts ? 4 : 8
-            modelStatus = String(format: "MLX %d-bit", bits)
+            switch fixed {
+            case .int4experts: modelStatus = "MLX 4-bit"
+            case .int8: modelStatus = "MLX 8-bit"
+            case .bf16: modelStatus = "MLX BF16"
+            }
         } else if legacyPrecision == .bf16 {
             modelStatus = "BF16"
         } else {
@@ -195,6 +205,15 @@ final class ConverterViewModel: ObservableObject {
             let name = legacyPrecision == .int4experts ? "INT4" : "INT8"
             modelStatus = cache.exists ? L10n.s("\(name) 就绪", "\(name) Ready") : L10n.s("\(name) 待转换", "\(name) Pending")
         }
+    }
+
+    func handleModelDeleted(at directory: URL) {
+        let target = directory.standardizedFileURL
+        if loadedFrom?.standardizedFileURL == target || modelDirectory.standardizedFileURL == target {
+            generator = nil
+            loadedFrom = nil
+        }
+        refreshModelStatus()
     }
 
     // MARK: - File & History Loading
@@ -291,6 +310,26 @@ final class ConverterViewModel: ObservableObject {
         } else if canvasMode == .source {
             canvasMode = .svg
         }
+    }
+
+    func closeDocument() {
+        guard !isBusy else { return }
+        imageURL = nil
+        imageThumbnail = nil
+        sourceImageDataURL = nil
+        currentRecordID = nil
+        documentTitle = L10n.s("未命名", "Untitled")
+        rawText = ""
+        svgText = nil
+        previewText = ""
+        tokens = 0
+        tokensPerSecond = 0
+        displaySpeed = 0
+        lastStats = nil
+        lastError = nil
+        svgDoc.clear()
+        phase = .idle
+        canvasMode = .svg
     }
 
     func openWithPanel() {

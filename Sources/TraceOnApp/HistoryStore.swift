@@ -156,27 +156,34 @@ final class HistoryStore: ObservableObject {
     func delete(id: UUID) {
         guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
         let rec = records.remove(at: idx)
-        thumbnailCache.removeValue(forKey: id)
-        try? FileManager.default.removeItem(at: svgURL(for: rec))
-        try? FileManager.default.removeItem(at: thumbURL(for: id))
-        if let img = imageURL(for: rec) {
-            try? FileManager.default.removeItem(at: img)
-        }
+        removeFilesAndCache(for: rec)
         saveIndex()
     }
 
     func clearUnpinned() {
         let toDelete = records.filter { !$0.isPinned }
         for rec in toDelete {
-            thumbnailCache.removeValue(forKey: rec.id)
-            try? FileManager.default.removeItem(at: svgURL(for: rec))
-            try? FileManager.default.removeItem(at: thumbURL(for: rec.id))
-            if let img = imageURL(for: rec) {
-                try? FileManager.default.removeItem(at: img)
-            }
+            removeFilesAndCache(for: rec)
         }
         records.removeAll { !$0.isPinned }
         saveIndex()
+    }
+
+    func clearAll() {
+        for rec in records {
+            removeFilesAndCache(for: rec)
+        }
+        records.removeAll()
+        saveIndex()
+    }
+
+    private func removeFilesAndCache(for rec: HistoryRecord) {
+        thumbnailCache.removeValue(forKey: rec.id)
+        try? FileManager.default.removeItem(at: svgURL(for: rec))
+        try? FileManager.default.removeItem(at: thumbURL(for: rec.id))
+        if let img = imageURL(for: rec) {
+            try? FileManager.default.removeItem(at: img)
+        }
     }
 
     // MARK: - Thumbnail generation

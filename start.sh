@@ -52,6 +52,7 @@ if [[ "$BUILD" -eq 1 ]]; then
     mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
     cp "$BIN_DIR/TraceOnApp" "$APP/Contents/MacOS/TraceOn"
     cp Resources/Info.plist "$APP/Contents/"
+    cp Resources/AppIcon.icns "$APP/Contents/Resources/"
     cp -R "$BIN_DIR/mlx-swift_Cmlx.bundle" "$APP/Contents/Resources/"
     codesign --force --sign - --entitlements /dev/null "$APP" 2>/dev/null || true
 fi

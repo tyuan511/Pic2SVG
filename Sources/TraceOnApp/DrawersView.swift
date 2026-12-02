@@ -10,6 +10,7 @@ import SwiftUI
 struct HistoryPopoverView: View {
     @EnvironmentObject var vm: ConverterViewModel
     @ObservedObject var history: HistoryStore
+    @ObservedObject private var l10n = L10n.shared
     let onDismiss: () -> Void
 
     @State private var renamingRecord: HistoryRecord?
@@ -18,7 +19,7 @@ struct HistoryPopoverView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("历史记录")
+                Text(L10n.s("历史记录", "History"))
                     .font(.system(size: 12.5, weight: .semibold))
                 if !history.records.isEmpty {
                     Text("\(history.records.count)")
@@ -30,7 +31,7 @@ struct HistoryPopoverView: View {
                 }
                 Spacer()
                 if history.records.contains(where: { !$0.isPinned }) {
-                    Button("清空") {
+                    Button(L10n.s("清空", "Clear")) {
                         let currentPinned = history.records.first(where: { $0.id == vm.currentRecordID })?.isPinned ?? false
                         history.clearUnpinned()
                         if !currentPinned { vm.currentRecordID = nil }
@@ -50,7 +51,7 @@ struct HistoryPopoverView: View {
                     Image(systemName: "clock")
                         .font(.system(size: 22, weight: .light))
                         .foregroundStyle(.tertiary)
-                    Text("暂无历史记录")
+                    Text(L10n.s("暂无历史记录", "No history yet"))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -69,10 +70,10 @@ struct HistoryPopoverView: View {
             }
         }
         .frame(width: 276)
-        .alert("重命名", isPresented: Binding(get: { renamingRecord != nil }, set: { if !$0 { renamingRecord = nil } })) {
-            TextField("名称", text: $renameDraft)
-            Button("取消", role: .cancel) { renamingRecord = nil }
-            Button("确定") {
+        .alert(L10n.s("重命名", "Rename"), isPresented: Binding(get: { renamingRecord != nil }, set: { if !$0 { renamingRecord = nil } })) {
+            TextField(L10n.s("名称", "Name"), text: $renameDraft)
+            Button(L10n.s("取消", "Cancel"), role: .cancel) { renamingRecord = nil }
+            Button(L10n.s("确定", "OK")) {
                 if let rec = renamingRecord {
                     history.rename(id: rec.id, title: renameDraft)
                     if vm.currentRecordID == rec.id {
@@ -122,7 +123,7 @@ struct HistoryPopoverView: View {
                         .foregroundStyle(isCurrent ? .white : .primary)
                 }
                 HStack(spacing: 4) {
-                    Text("\(record.elementCount) 图层")
+                    Text(L10n.s("\(record.elementCount) 图层", "\(record.elementCount) layers"))
                     Text("·")
                     Text(record.updatedAt, style: .relative)
                 }
@@ -144,23 +145,23 @@ struct HistoryPopoverView: View {
             onDismiss()
         }
         .contextMenu {
-            Button(record.isPinned ? "取消置顶" : "置顶") { history.togglePin(id: record.id) }
-            Button("重命名…") {
+            Button(record.isPinned ? L10n.s("取消置顶", "Unpin") : L10n.s("置顶", "Pin")) { history.togglePin(id: record.id) }
+            Button(L10n.s("重命名…", "Rename…")) {
                 renameDraft = record.title
                 renamingRecord = record
             }
             if history.imageURL(for: record) != nil {
-                Button("重新转换") {
+                Button(L10n.s("重新转换", "Re-vectorize")) {
                     vm.openHistoryRecord(record)
                     onDismiss()
                     vm.convert()
                 }
             }
-            Button("在访达中显示") {
+            Button(L10n.s("在访达中显示", "Reveal in Finder")) {
                 NSWorkspace.shared.activateFileViewerSelecting([history.svgURL(for: record)])
             }
             Divider()
-            Button("删除", role: .destructive) {
+            Button(L10n.s("删除", "Delete"), role: .destructive) {
                 if vm.currentRecordID == record.id { vm.currentRecordID = nil }
                 history.delete(id: record.id)
             }
@@ -172,6 +173,7 @@ struct HistoryPopoverView: View {
 
 struct LayersDrawerView: View {
     @ObservedObject var doc: SVGDocumentModel
+    @ObservedObject private var l10n = L10n.shared
     let onClose: () -> Void
 
     @State private var searchText = ""
@@ -203,7 +205,7 @@ struct LayersDrawerView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("图层")
+                Text(L10n.s("图层", "Layers"))
                     .font(.system(size: 12.5, weight: .semibold))
                 if doc.elementCount > 0 {
                     Text("\(doc.elementCount)")
@@ -220,7 +222,7 @@ struct LayersDrawerView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("收起图层")
+                .help(L10n.s("收起图层", "Hide Layers"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -230,7 +232,7 @@ struct LayersDrawerView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
-                    TextField("筛选图层…", text: $searchText)
+                    TextField(L10n.s("筛选图层…", "Filter layers…"), text: $searchText)
                         .textFieldStyle(.plain)
                         .font(.system(size: 11.5))
                     if !searchText.isEmpty {
@@ -256,7 +258,7 @@ struct LayersDrawerView: View {
                     Image(systemName: "square.3.layers.3d")
                         .font(.system(size: 24, weight: .light))
                         .foregroundStyle(.tertiary)
-                    Text("转换后可在这里查看分层")
+                    Text(L10n.s("转换后可在这里查看分层", "Vectorized layers appear here"))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -356,7 +358,7 @@ private struct SimpleLayerRow: View {
                             .foregroundStyle(isSelected ? Color.white.opacity(0.9) : (node.isHidden ? Color.orange : Color.secondary))
                     }
                     .buttonStyle(.plain)
-                    .help(node.isHidden ? "显示" : "隐藏")
+                    .help(node.isHidden ? L10n.s("显示", "Show") : L10n.s("隐藏", "Hide"))
 
                     if isHovered || isSelected {
                         Button(action: onDelete) {
@@ -365,7 +367,7 @@ private struct SimpleLayerRow: View {
                                 .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
                         }
                         .buttonStyle(.plain)
-                        .help("删除")
+                        .help(L10n.s("删除", "Delete"))
                     }
                 }
             }

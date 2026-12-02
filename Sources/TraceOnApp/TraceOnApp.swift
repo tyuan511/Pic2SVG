@@ -2,12 +2,14 @@
 // baidu/Unlimited-SVG on a pure Swift + MLX kernel.
 
 import AppKit
+import Combine
 import SwiftUI
 
 @main
 struct TraceOnApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = ConverterViewModel()
+    @ObservedObject private var l10n = L10n.shared
 
     var body: some Scene {
         WindowGroup("TraceOn") {
@@ -19,52 +21,68 @@ struct TraceOnApp: App {
         .windowToolbarStyle(.unified)
         .defaultSize(width: 980, height: 680)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button(L10n.s("检查更新…", "Check for Updates…")) {
+                    Task { await appDelegate.viewModel?.updater.checkForUpdates(userInitiated: true) }
+                }
+            }
             CommandGroup(replacing: .newItem) {
-                Button("打开图片或 SVG…") { appDelegate.viewModel?.openWithPanel() }
+                Button(L10n.s("打开图片或 SVG…", "Open Image or SVG…")) { appDelegate.viewModel?.openWithPanel() }
                     .keyboardShortcut("o", modifiers: .command)
-                Button("保存 SVG…") { appDelegate.viewModel?.saveSVGWithPanel() }
+                Button(L10n.s("保存 SVG…", "Save SVG…")) { appDelegate.viewModel?.saveSVGWithPanel() }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("撤销") { appDelegate.viewModel?.svgDoc.undo() }
+                Button(L10n.s("撤销", "Undo")) { appDelegate.viewModel?.svgDoc.undo() }
                     .keyboardShortcut("z", modifiers: .command)
-                Button("重做") { appDelegate.viewModel?.svgDoc.redo() }
+                Button(L10n.s("重做", "Redo")) { appDelegate.viewModel?.svgDoc.redo() }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
             }
             CommandGroup(after: .pasteboard) {
                 Divider()
-                Button("粘贴图片或 SVG") { appDelegate.viewModel?.pasteFromClipboard() }
+                Button(L10n.s("粘贴图片或 SVG", "Paste Image or SVG")) { appDelegate.viewModel?.pasteFromClipboard() }
                     .keyboardShortcut("v", modifiers: [.command, .shift])
-                Button("复制当前 SVG") { appDelegate.viewModel?.copySVG() }
+                Button(L10n.s("复制当前 SVG", "Copy SVG")) { appDelegate.viewModel?.copySVG() }
                     .keyboardShortcut("c", modifiers: [.command, .shift])
-                Button("删除选中元素") {
+                Button(L10n.s("删除选中元素", "Delete Selected Element")) {
                     if let id = appDelegate.viewModel?.svgDoc.selectedNodeID {
                         appDelegate.viewModel?.svgDoc.deleteNode(nodeID: id)
                     }
                 }
                 .keyboardShortcut(.delete, modifiers: .command)
             }
-            CommandMenu("视图") {
-                Button("转换为 SVG") { appDelegate.viewModel?.convert() }
+            CommandMenu(L10n.s("视图", "View")) {
+                Button(L10n.s("转换为 SVG", "Vectorize to SVG")) { appDelegate.viewModel?.convert() }
                     .keyboardShortcut(.return, modifiers: .command)
                 Divider()
-                Button("放大") { appDelegate.viewModel?.canvasController.zoomIn() }
+                Button(L10n.s("放大", "Zoom In")) { appDelegate.viewModel?.canvasController.zoomIn() }
                     .keyboardShortcut("+", modifiers: .command)
-                Button("缩小") { appDelegate.viewModel?.canvasController.zoomOut() }
+                Button(L10n.s("缩小", "Zoom Out")) { appDelegate.viewModel?.canvasController.zoomOut() }
                     .keyboardShortcut("-", modifiers: .command)
-                Button("适应窗口") { appDelegate.viewModel?.canvasController.zoomToFit() }
+                Button(L10n.s("适应窗口", "Zoom to Fit")) { appDelegate.viewModel?.canvasController.zoomToFit() }
                     .keyboardShortcut("0", modifiers: .command)
-                Button("实际大小 (100%)") { appDelegate.viewModel?.canvasController.zoomActual() }
+                Button(L10n.s("实际大小 (100%)", "Actual Size (100%)")) { appDelegate.viewModel?.canvasController.zoomActual() }
                     .keyboardShortcut("1", modifiers: .command)
                 Divider()
-                Button("切换历史记录") {
+                Button(L10n.s("切换历史记录", "Toggle History")) {
                     appDelegate.viewModel?.showHistory.toggle()
                 }
                 .keyboardShortcut("h", modifiers: [.command, .option])
-                Button("切换图层列表") {
+                Button(L10n.s("切换图层列表", "Toggle Layers")) {
                     appDelegate.viewModel?.showLayers.toggle()
                 }
                 .keyboardShortcut("l", modifiers: [.command, .option])
+                Divider()
+                Picker(L10n.s("语言 / Language", "Language / 语言"), selection: $l10n.preference) {
+                    ForEach(AppLanguage.allCases) { lang in
+                        Text(lang.menuTitle).tag(lang)
+                    }
+                }
+            }
+            CommandGroup(replacing: .help) {
+                Button(L10n.s("TraceOn GitHub 仓库 (去点 Star ★)", "TraceOn on GitHub (Star ★)")) {
+                    NSWorkspace.shared.open(URL(string: "https://github.com/tyuan511/traceon")!)
+                }
             }
         }
         Settings {
@@ -79,10 +97,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         didSet { flushPendingURLs() }
     }
     private var pendingURLs: [URL] = []
+    private var cancellables = Set<AnyCancellable>()
+
+    /// Maps both Chinese and English menu titles to their bilingual pair so
+    /// `NSApp.mainMenu` can be updated in-place when runtime language changes.
+    private static let menuTitlePairs: [String: (zh: String, en: String)] = {
+        let pairs: [(zh: String, en: String)] = [
+            ("检查更新…", "Check for Updates…"),
+            ("打开图片或 SVG…", "Open Image or SVG…"),
+            ("保存 SVG…", "Save SVG…"),
+            ("撤销", "Undo"),
+            ("重做", "Redo"),
+            ("粘贴图片或 SVG", "Paste Image or SVG"),
+            ("复制当前 SVG", "Copy SVG"),
+            ("删除选中元素", "Delete Selected Element"),
+            ("视图", "View"),
+            ("转换为 SVG", "Vectorize to SVG"),
+            ("放大", "Zoom In"),
+            ("缩小", "Zoom Out"),
+            ("适应窗口", "Zoom to Fit"),
+            ("实际大小 (100%)", "Actual Size (100%)"),
+            ("切换历史记录", "Toggle History"),
+            ("切换图层列表", "Toggle Layers"),
+            ("语言 / Language", "Language / 语言"),
+            ("跟随系统", "Follow System"),
+            ("TraceOn GitHub 仓库 (去点 Star ★)", "TraceOn on GitHub (Star ★)"),
+        ]
+        var dict: [String: (zh: String, en: String)] = [:]
+        dict.reserveCapacity(pairs.count * 2)
+        for pair in pairs {
+            dict[pair.zh] = pair
+            dict[pair.en] = pair
+        }
+        return dict
+    }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+
+        L10n.shared.$preference
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.updateMainMenuTitles()
+                }
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.updateMainMenuTitles()
+                }
+            }
+            .store(in: &cancellables)
+
+        Task { @MainActor [weak self] in
+            self?.updateMainMenuTitles()
+        }
+    }
+
+    @MainActor
+    private func updateMainMenuTitles() {
+        guard let mainMenu = NSApp.mainMenu else { return }
+        updateMenu(mainMenu, isChinese: L10n.shared.isChinese)
+    }
+
+    @MainActor
+    private func updateMenu(_ menu: NSMenu, isChinese: Bool) {
+        for item in menu.items {
+            if let pair = Self.menuTitlePairs[item.title] {
+                let localized = isChinese ? pair.zh : pair.en
+                if item.title != localized {
+                    item.title = localized
+                }
+                if let submenu = item.submenu, submenu.title != localized {
+                    submenu.title = localized
+                }
+            }
+            if let submenu = item.submenu {
+                updateMenu(submenu, isChinese: isChinese)
+            }
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

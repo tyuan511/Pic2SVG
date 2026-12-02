@@ -6,6 +6,7 @@ import TraceOnKit
 
 struct SettingsView: View {
     @EnvironmentObject var vm: ConverterViewModel
+    @ObservedObject private var l10n = L10n.shared
     @State private var showModelSheet = false
 
     private var modelReady: Bool {
@@ -14,8 +15,28 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("本地模型") {
-                LabeledContent("当前状态") {
+            Section(L10n.s("通用", "General")) {
+                Picker(L10n.s("界面语言", "Language"), selection: $l10n.preference) {
+                    ForEach(AppLanguage.allCases) { lang in
+                        Text(lang.menuTitle).tag(lang)
+                    }
+                }
+                Toggle(L10n.s("打开时及每天自动检查更新", "Check for updates on launch & daily"), isOn: $vm.updater.autoCheckEnabled)
+                LabeledContent(L10n.s("当前版本", "Version")) {
+                    HStack(spacing: 8) {
+                        Text("v\(vm.updater.currentVersion)")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Button(L10n.s("检查更新…", "Check for Updates…")) {
+                            Task { await vm.updater.checkForUpdates(userInitiated: true) }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            Section(L10n.s("本地模型", "Local Model")) {
+                LabeledContent(L10n.s("当前状态", "Status")) {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(modelReady ? Color.green : Color.orange)
@@ -25,7 +46,7 @@ struct SettingsView: View {
                     }
                 }
 
-                LabeledContent("模型目录") {
+                LabeledContent(L10n.s("模型目录", "Directory")) {
                     HStack(spacing: 8) {
                         Text(abbreviatedPath(vm.modelDirectory.path))
                             .font(.system(size: 11.5, design: .monospaced))
@@ -34,7 +55,7 @@ struct SettingsView: View {
                             .truncationMode(.middle)
                             .help(vm.modelDirectory.path)
 
-                        Button("更改…") { pickModelDirectory() }
+                        Button(L10n.s("更改…", "Change…")) { pickModelDirectory() }
                             .controlSize(.small)
                             .disabled(vm.isBusy)
 
@@ -44,24 +65,24 @@ struct SettingsView: View {
                             Image(systemName: "folder")
                         }
                         .controlSize(.small)
-                        .help("在访达中打开模型目录")
+                        .help(L10n.s("在访达中打开模型目录", "Open model folder in Finder"))
                     }
                 }
 
                 if vm.isLegacyModel {
-                    Picker("推理精度", selection: $vm.legacyPrecision) {
-                        Text("INT4 专家（省显存）").tag(Precision.int4experts)
-                        Text("INT8（均衡）").tag(Precision.int8)
-                        Text("BF16（原精度）").tag(Precision.bf16)
+                    Picker(L10n.s("推理精度", "Precision"), selection: $vm.legacyPrecision) {
+                        Text(L10n.s("INT4 专家（省显存）", "INT4 Experts (Low Memory)")).tag(Precision.int4experts)
+                        Text(L10n.s("INT8（均衡）", "INT8 (Balanced)")).tag(Precision.int8)
+                        Text(L10n.s("BF16（原精度）", "BF16 (Full)")).tag(Precision.bf16)
                     }
                     .disabled(vm.isBusy)
                 }
 
-                LabeledContent("本机推荐") {
+                LabeledContent(L10n.s("本机推荐", "Recommended")) {
                     HStack(spacing: 8) {
                         Text(vm.recommendedModel.title)
                             .foregroundStyle(.secondary)
-                        Button("下载 / 切换…") {
+                        Button(L10n.s("管理模型…", "Manage…")) {
                             showModelSheet = true
                         }
                         .controlSize(.small)
@@ -70,13 +91,13 @@ struct SettingsView: View {
                 }
             }
 
-            Section("历史记录") {
-                LabeledContent("本地缓存") {
+            Section(L10n.s("历史记录", "History")) {
+                LabeledContent(L10n.s("本地缓存", "Local Cache")) {
                     HStack(spacing: 8) {
-                        Text("\(vm.history.records.count) 条转换记录")
+                        Text(L10n.s("\(vm.history.records.count) 条转换记录", "\(vm.history.records.count) conversions"))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
-                        Button("打开目录") {
+                        Button(L10n.s("打开目录", "Open Folder")) {
                             NSWorkspace.shared.open(vm.history.directory)
                         }
                         .controlSize(.small)
@@ -84,18 +105,30 @@ struct SettingsView: View {
                 }
             }
 
-            Section("关于 TraceOn") {
-                LabeledContent("推理内核") {
+            Section(L10n.s("关于 TraceOn", "About TraceOn")) {
+                LabeledContent(L10n.s("推理内核", "Engine")) {
                     Text("TraceOnKit · Swift + MLX (Metal)")
                         .foregroundStyle(.secondary)
                 }
-                LabeledContent("基础模型") {
-                    Text("baidu/Unlimited-SVG · 3.3B MoE (0.5B 激活)")
+                LabeledContent(L10n.s("基础模型", "Base Model")) {
+                    Text(L10n.s("baidu/Unlimited-SVG · 3.3B MoE (0.5B 激活)", "baidu/Unlimited-SVG · 3.3B MoE (0.5B active)"))
                         .foregroundStyle(.secondary)
                 }
-                LabeledContent("隐私说明") {
-                    Text("所有推理均在本机完成，图片不会上传")
+                LabeledContent(L10n.s("隐私说明", "Privacy")) {
+                    Text(L10n.s("所有推理均在本机完成，图片不会上传", "All inference runs locally; images never leave your Mac"))
                         .foregroundStyle(.secondary)
+                }
+                LabeledContent("GitHub") {
+                    HStack(spacing: 8) {
+                        Link("tyuan511/traceon", destination: URL(string: "https://github.com/tyuan511/traceon")!)
+                            .font(.system(size: 12))
+                        Button {
+                            NSWorkspace.shared.open(URL(string: "https://github.com/tyuan511/traceon")!)
+                        } label: {
+                            Label(L10n.s("去点 Star", "Star on GitHub"), systemImage: "star.fill")
+                        }
+                        .controlSize(.small)
+                    }
                 }
             }
         }
@@ -104,10 +137,17 @@ struct SettingsView: View {
         .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
         .sheet(isPresented: $showModelSheet) {
-            DownloadSheet(recommended: vm.recommendedModel, downloader: vm.downloader) { directory in
-                vm.modelDirectory = directory
-                vm.refreshModelStatus()
-            }
+            DownloadSheet(
+                recommended: vm.recommendedModel,
+                downloader: vm.downloader,
+                onInstalled: { directory in
+                    vm.modelDirectory = directory
+                    vm.refreshModelStatus()
+                },
+                onDeleted: { directory in
+                    vm.handleModelDeleted(at: directory)
+                }
+            )
         }
     }
 
@@ -124,7 +164,7 @@ struct SettingsView: View {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
-        panel.message = "选择现有的 Unlimited-SVG 模型目录"
+        panel.message = L10n.s("选择现有的 Unlimited-SVG 模型目录", "Select an existing Unlimited-SVG model directory")
         if panel.runModal() == .OK, let url = panel.url {
             vm.modelDirectory = url
             vm.refreshModelStatus()

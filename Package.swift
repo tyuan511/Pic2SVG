@@ -16,8 +16,6 @@ let package = Package(
         .package(url: "https://github.com/ml-explore/mlx-swift", from: "0.33.0"),
         // Hugging Face tokenizers (tokenizer.json)
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.4.0"),
-        // Pin: latest 1.3.x needs experimental features this toolchain doesn't enable
-        .package(url: "https://github.com/apple/swift-collections.git", exact: "1.2.1"),
     ],
     targets: [
         .target(

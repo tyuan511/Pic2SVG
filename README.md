@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/images/logo.png" alt="TraceOn Logo" width="128" />
+
 # TraceOn
 
 *Native macOS image vectorization client powered by Baidu Unlimited-SVG — pure Swift + MLX on Apple Silicon, no Python required.*
@@ -35,6 +37,7 @@ Instead of producing a flat soup of traced paths, TraceOn preserves semantic `<g
 - **A/B Visual Comparison** — Switch to **Compare** mode for a draggable split-wipe slider or adjustable onion-skin overlay against the original raster image.
 - **Live SVG XML Editor** — Built-in monospaced **Code** view with real-time XML validation and one-click apply back to the canvas.
 - **Built-in Model Manager & Multi-Format Export** — Downloads pre-quantized `4-bit` (~2.71 GB) or `8-bit` (~3.92 GB) MLX weights with resume support (`hf-mirror.com` or `huggingface.co`), or loads an official `baidu/Unlimited-SVG` checkpoint (`INT4` / `INT8` / `BF16`). Export as `.svg`, clipboard XML, or `1×` / `2×` / `3×` PNG.
+- **Bilingual UI (EN / 中文)** — Automatically follows macOS system language or switches instantly between English and Simplified Chinese in **Settings** or the toolbar menu without restarting.
 
 > [!NOTE]
 > Unlimited-SVG excels at **diagrams, flowcharts, system architectures, UI screenshots, line art, logos, and labeled graphics**. Natural photographs are outside the model's target domain.
@@ -62,7 +65,7 @@ Instead of producing a flat soup of traced paths, TraceOn preserves semantic `<g
 
 ### Requirements
 
-- Mac with **Apple Silicon** (M1 / M2 / M3 / M4 or newer, Metal GPU)
+- **Apple Silicon Mac only** (M1 / M2 / M3 / M4 or newer, Metal GPU — Intel `x86_64` Macs are **not** supported because MLX requires Apple Silicon unified memory)
 - **macOS 15.0+**
 - **16 GB+ unified memory** recommended for `8-bit` / `INT8` (`4-bit` works on 8 GB Macs)
 

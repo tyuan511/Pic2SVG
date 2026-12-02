@@ -21,9 +21,19 @@ enum ModelStore {
         }
         let bytes: Int64
         if let fixedPrecision {
-            let package: ModelPackage = fixedPrecision == .int4experts ? .fourBit : .eightBit
-            bytes = size(package.weights.name)
-            if bytes < package.weights.bytes { missing.append(package.weights.name) }
+            let package: ModelPackage
+            switch fixedPrecision {
+            case .int4experts: package = .fourBit
+            case .int8: package = .eightBit
+            case .bf16: package = .bf16
+            }
+            var total: Int64 = 0
+            for file in package.weightFiles {
+                let fileBytes = size(file.name)
+                if fileBytes < file.bytes { missing.append(file.name) }
+                total += fileBytes
+            }
+            bytes = total
         } else {
             let name = "model-00001-of-000001.safetensors"
             let primary = size(name)

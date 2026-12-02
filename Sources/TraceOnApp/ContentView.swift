@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @EnvironmentObject var vm: ConverterViewModel
+    @ObservedObject private var l10n = L10n.shared
     @Environment(\.colorScheme) private var scheme
     @State private var dropTargeted = false
     @State private var copiedFlash = false
@@ -45,7 +46,7 @@ struct ContentView: View {
                         Image(systemName: "arrow.down.doc")
                             .font(.system(size: 30, weight: .medium))
                             .foregroundStyle(Color.accentColor)
-                        Text("松手导入并转换")
+                        Text(L10n.s("松手导入并转换", "Drop to import & vectorize"))
                             .font(.headline)
                     }
                     .padding(.horizontal, 22)
@@ -59,13 +60,23 @@ struct ContentView: View {
         .navigationTitle(vm.hasAnyDocument ? vm.documentTitle : "TraceOn")
         .toolbar { toolbarContent }
         .sheet(isPresented: $vm.showDownloader) {
-            DownloadSheet(recommended: vm.recommendedModel, downloader: vm.downloader) { directory in
-                vm.modelDirectory = directory
-                vm.refreshModelStatus()
-            }
+            DownloadSheet(
+                recommended: vm.recommendedModel,
+                downloader: vm.downloader,
+                onInstalled: { directory in
+                    vm.modelDirectory = directory
+                    vm.refreshModelStatus()
+                },
+                onDeleted: { directory in
+                    vm.handleModelDeleted(at: directory)
+                }
+            )
         }
-        .alert("提示", isPresented: Binding(get: { vm.lastError != nil }, set: { if !$0 { vm.lastError = nil } })) {
-            Button("好") { vm.lastError = nil }
+        .sheet(isPresented: $vm.updater.showUpdateSheet) {
+            UpdateSheet(updater: vm.updater)
+        }
+        .alert(L10n.s("提示", "Notice"), isPresented: Binding(get: { vm.lastError != nil }, set: { if !$0 { vm.lastError = nil } })) {
+            Button(L10n.s("好", "OK")) { vm.lastError = nil }
         } message: {
             Text(vm.lastError ?? "")
         }
@@ -136,11 +147,11 @@ struct ContentView: View {
                             .foregroundStyle(Color.accentColor)
                     }
 
-                    Text("将图片转换为可编辑的 SVG")
+                    Text(L10n.s("将图片转换为可编辑的 SVG", "Turn images into editable SVG"))
                         .font(.system(size: 18, weight: .semibold))
                         .padding(.top, 2)
 
-                    Text("拖入图表、流程图、Logo 或截图，本地 AI 一键生成矢量图")
+                    Text(L10n.s("拖入图表、流程图、Logo 或截图，本地 AI 一键生成矢量图", "Drop charts, diagrams, logos, or UI screenshots to vectorize locally"))
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -148,21 +159,21 @@ struct ContentView: View {
 
                 HStack(spacing: 10) {
                     Button { vm.openWithPanel() } label: {
-                        Label("选择图片", systemImage: "photo.on.rectangle")
+                        Label(L10n.s("选择图片", "Choose Image"), systemImage: "photo.on.rectangle")
                             .padding(.horizontal, 6)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
 
                     Button { vm.pasteFromClipboard() } label: {
-                        Label("粘贴", systemImage: "doc.on.clipboard")
+                        Label(L10n.s("粘贴", "Paste"), systemImage: "doc.on.clipboard")
                             .padding(.horizontal, 6)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.large)
                 }
 
-                Text("支持 PNG · JPG · WebP · HEIC，也可直接拖入已有 SVG 编辑")
+                Text(L10n.s("支持 PNG · JPG · WebP · HEIC，也可直接拖入已有 SVG 编辑", "Supports PNG · JPG · WebP · HEIC, or drop an existing SVG to edit"))
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
             }
@@ -184,19 +195,28 @@ struct ContentView: View {
 
             if !vm.history.sortedRecords.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("最近记录")
+                    HStack(spacing: 12) {
+                        Text(L10n.s("最近记录", "Recent"))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.secondary)
                         Spacer()
                         if vm.history.sortedRecords.count > 4 {
-                            Button("查看全部") {
+                            Button(L10n.s("查看全部", "Show All")) {
                                 withAnimation(.easeInOut(duration: 0.18)) { vm.showHistory = true }
                             }
                             .font(.system(size: 11.5))
                             .buttonStyle(.plain)
                             .foregroundStyle(Color.accentColor)
                         }
+                        Button(L10n.s("清除", "Clear")) {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                vm.history.clearAll()
+                                vm.currentRecordID = nil
+                            }
+                        }
+                        .font(.system(size: 11.5))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
                     }
 
                     HStack(spacing: 10) {
@@ -236,7 +256,7 @@ struct ContentView: View {
                                             .font(.system(size: 11.5, weight: .medium))
                                             .lineLimit(1)
                                             .foregroundStyle(.primary)
-                                        Text("\(rec.elementCount) 图层")
+                                        Text(L10n.s("\(rec.elementCount) 图层", "\(rec.elementCount) layers"))
                                             .font(.system(size: 10))
                                             .foregroundStyle(.secondary)
                                     }
@@ -274,24 +294,26 @@ struct ContentView: View {
                 .scaleEffect(0.75)
 
             if vm.phase == .encoding {
-                Text("分析图片中…")
+                Text(L10n.s("分析图片中…", "Analyzing image…"))
                     .font(.system(size: 12, weight: .medium))
             } else {
-                Text("生成中")
+                Text(L10n.s("生成中", "Generating"))
                     .font(.system(size: 12, weight: .medium))
                 if let prog = vm.decodeProgress {
                     ProgressView(value: prog)
                         .frame(width: 68)
                         .controlSize(.small)
                 }
-                Text("\(vm.tokens) tok")
+                Text(vm.tokensPerSecond > 0
+                     ? String(format: "%d tok · %.1f tok/s", vm.tokens, vm.tokensPerSecond)
+                     : "\(vm.tokens) tok")
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
 
             Divider().frame(height: 14)
 
-            Button("停止") { vm.stop() }
+            Button(L10n.s("停止", "Stop")) { vm.stop() }
                 .buttonStyle(.plain)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(.red)
@@ -312,15 +334,15 @@ struct ContentView: View {
         } else if vm.svgDoc.isEmpty && vm.imageThumbnail != nil {
             // Pre-conversion bar
             HStack(spacing: 12) {
-                Text("已选择图片")
+                Text(L10n.s("已选择图片", "Image ready"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                Button("换一张") { vm.openWithPanel() }
+                Button(L10n.s("换一张", "Replace")) { vm.openWithPanel() }
                     .controlSize(.small)
                 Button {
                     vm.convert()
                 } label: {
-                    Label("转换为 SVG", systemImage: "wand.and.stars")
+                    Label(L10n.s("转换为 SVG", "Vectorize"), systemImage: "wand.and.stars")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
@@ -355,7 +377,7 @@ struct ContentView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .controlSize(.small)
-                .frame(width: 96)
+                .frame(width: l10n.isChinese ? 96 : 118)
 
                 if vm.compareStyle == .overlay {
                     Slider(value: $vm.overlayOpacity, in: 0...1)
@@ -382,7 +404,7 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .help("切换画板底色")
+            .help(L10n.s("切换画板底色", "Cycle Artboard Background"))
 
             Divider().frame(height: 14)
 
@@ -397,7 +419,7 @@ struct ContentView: View {
                         .frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
-                .help("撤销 (⌘Z)")
+                .help(L10n.s("撤销 (⌘Z)", "Undo (⌘Z)"))
             }
 
             Divider().frame(height: 14)
@@ -408,12 +430,12 @@ struct ContentView: View {
                 copiedFlash = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copiedFlash = false }
             } label: {
-                Label(copiedFlash ? "已复制" : "复制", systemImage: copiedFlash ? "checkmark" : "doc.on.doc")
+                Label(copiedFlash ? L10n.s("已复制", "Copied") : L10n.s("复制", "Copy"), systemImage: copiedFlash ? "checkmark" : "doc.on.doc")
                     .font(.system(size: 11.5, weight: .medium))
             }
             .buttonStyle(.plain)
             .foregroundStyle(copiedFlash ? .green : .primary)
-            .help("复制 SVG 代码")
+            .help(L10n.s("复制 SVG 代码", "Copy SVG Code"))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
@@ -430,9 +452,9 @@ struct ContentView: View {
             Button {
                 vm.showHistory.toggle()
             } label: {
-                Label("历史", systemImage: "clock.arrow.circlepath")
+                Label(L10n.s("历史", "History"), systemImage: "clock.arrow.circlepath")
             }
-            .help("历史记录 (⌘⌥H)")
+            .help(L10n.s("历史记录 (⌘⌥H)", "History (⌘⌥H)"))
             .popover(isPresented: $vm.showHistory, arrowEdge: .bottom) {
                 HistoryPopoverView(history: vm.history) {
                     vm.showHistory = false
@@ -441,46 +463,63 @@ struct ContentView: View {
             }
 
             Button { vm.openWithPanel() } label: {
-                Label("打开", systemImage: "plus")
+                Label(L10n.s("打开", "Open"), systemImage: "plus")
             }
             .disabled(vm.isBusy)
-            .help("打开图片或 SVG (⌘O)")
+            .help(L10n.s("打开图片或 SVG (⌘O)", "Open Image or SVG (⌘O)"))
+
+            if vm.hasAnyDocument {
+                Button { vm.closeDocument() } label: {
+                    Label(L10n.s("关闭", "Close"), systemImage: "xmark")
+                }
+                .disabled(vm.isBusy)
+                .help(L10n.s("关闭当前文档", "Close Current Document"))
+            }
         }
 
         ToolbarItem(placement: .principal) {
             if !vm.svgDoc.isEmpty && !vm.isBusy {
-                Picker("视图", selection: $vm.canvasMode) {
-                    Text("结果").tag(CanvasMode.svg)
+                Picker(L10n.s("视图", "View"), selection: $vm.canvasMode) {
+                    Text(L10n.s("结果", "Result")).tag(CanvasMode.svg)
                     if vm.imageThumbnail != nil {
-                        Text("对比").tag(CanvasMode.compare)
+                        Text(L10n.s("对比", "Compare")).tag(CanvasMode.compare)
                     }
-                    Text("代码").tag(CanvasMode.code)
+                    Text(L10n.s("代码", "Code")).tag(CanvasMode.code)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: vm.imageThumbnail != nil ? 174 : 120)
+                .frame(width: vm.imageThumbnail != nil ? 200 : 136)
             }
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
             Menu {
-                Text("当前模型：\(vm.modelStatus)")
+                Text(L10n.s("当前模型：\(vm.modelStatus)", "Model: \(vm.modelStatus)"))
                 Divider()
-                Button("切换 / 下载模型…") { vm.showDownloader = true }
-                Button("指定模型目录…") { pickModelDirectory() }
+                Button(L10n.s("切换 / 下载模型…", "Download / Switch Model…")) { vm.showDownloader = true }
+                Button(L10n.s("指定模型目录…", "Choose Model Folder…")) { pickModelDirectory() }
                 if vm.isLegacyModel {
                     Divider()
-                    Picker("原版精度", selection: $vm.legacyPrecision) {
-                        Text("INT4 专家").tag(Precision.int4experts)
+                    Picker(L10n.s("原版精度", "Checkpoint Precision"), selection: $vm.legacyPrecision) {
+                        Text(L10n.s("INT4 专家", "INT4 Experts")).tag(Precision.int4experts)
                         Text("INT8").tag(Precision.int8)
                         Text("BF16").tag(Precision.bf16)
                     }
                 }
                 if vm.imageURL != nil && !vm.svgDoc.isEmpty {
                     Divider()
-                    Button("重新转换当前图片") { vm.convert() }
+                    Button(L10n.s("重新转换当前图片", "Re-vectorize Image")) { vm.convert() }
                 }
                 Divider()
-                SettingsLink { Text("设置…") }
+                Picker(L10n.s("语言 / Language", "Language / 语言"), selection: $l10n.preference) {
+                    ForEach(AppLanguage.allCases) { lang in
+                        Text(lang.menuTitle).tag(lang)
+                    }
+                }
+                Divider()
+                Button(L10n.s("检查更新…", "Check for Updates…")) {
+                    Task { await vm.updater.checkForUpdates(userInitiated: true) }
+                }
+                SettingsLink { Text(L10n.s("设置…", "Settings…")) }
             } label: {
                 Label(vm.modelStatus, systemImage: "cpu")
             }
@@ -488,14 +527,14 @@ struct ContentView: View {
 
             if !vm.svgDoc.isEmpty && !vm.isBusy {
                 Menu {
-                    Button("保存 SVG…") { vm.saveSVGWithPanel() }
-                    Button("复制 SVG 代码") { vm.copySVG() }
+                    Button(L10n.s("保存 SVG…", "Save SVG…")) { vm.saveSVGWithPanel() }
+                    Button(L10n.s("复制 SVG 代码", "Copy SVG Code")) { vm.copySVG() }
                     Divider()
-                    Button("导出 PNG (1×)…") { Task { await vm.exportPNGWithPanel(scale: 1) } }
-                    Button("导出 PNG (2× Retina)…") { Task { await vm.exportPNGWithPanel(scale: 2) } }
-                    Button("导出 PNG (3×)…") { Task { await vm.exportPNGWithPanel(scale: 3) } }
+                    Button(L10n.s("导出 PNG (1×)…", "Export PNG (1×)…")) { Task { await vm.exportPNGWithPanel(scale: 1) } }
+                    Button(L10n.s("导出 PNG (2× Retina)…", "Export PNG (2× Retina)…")) { Task { await vm.exportPNGWithPanel(scale: 2) } }
+                    Button(L10n.s("导出 PNG (3×)…", "Export PNG (3×)…")) { Task { await vm.exportPNGWithPanel(scale: 3) } }
                 } label: {
-                    Label("导出", systemImage: "square.and.arrow.up")
+                    Label(L10n.s("导出", "Export"), systemImage: "square.and.arrow.up")
                 }
                 .menuIndicator(.hidden)
                 .buttonStyle(.borderedProminent)
@@ -504,15 +543,15 @@ struct ContentView: View {
                     Button {
                         withAnimation(.easeInOut(duration: 0.18)) { vm.showLayers.toggle() }
                     } label: {
-                        Label("图层", systemImage: "sidebar.right")
+                        Label(L10n.s("图层", "Layers"), systemImage: "sidebar.right")
                     }
-                    .help("显示/隐藏右侧图层 (⌘⌥L)")
+                    .help(L10n.s("显示/隐藏右侧图层 (⌘⌥L)", "Show/Hide Layers (⌘⌥L)"))
                 }
             } else if vm.imageThumbnail != nil && !vm.isBusy {
                 Button {
                     vm.convert()
                 } label: {
-                    Label("转换为 SVG", systemImage: "wand.and.stars")
+                    Label(L10n.s("转换为 SVG", "Vectorize"), systemImage: "wand.and.stars")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!vm.canConvert)
@@ -552,7 +591,7 @@ struct ContentView: View {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
-        panel.message = "选择现有的 Unlimited-SVG 模型目录"
+        panel.message = L10n.s("选择现有的 Unlimited-SVG 模型目录", "Select an existing Unlimited-SVG model directory")
         if panel.runModal() == .OK, let url = panel.url {
             vm.modelDirectory = url
             vm.refreshModelStatus()
@@ -564,6 +603,7 @@ struct ContentView: View {
 
 private struct QuickElementEditBar: View {
     @ObservedObject var doc: SVGDocumentModel
+    @ObservedObject private var l10n = L10n.shared
     let node: SVGNodeItem
 
     @State private var textDraft = ""
@@ -589,11 +629,11 @@ private struct QuickElementEditBar: View {
             ), supportsOpacity: false)
             .labelsHidden()
             .frame(width: 24)
-            .help("修改填充颜色")
+            .help(L10n.s("修改填充颜色", "Fill Color"))
 
             // Inline text edit if <text>
             if node.tag == "text" || node.tag == "tspan" {
-                TextField("文字内容", text: $textDraft)
+                TextField(L10n.s("文字内容", "Text content"), text: $textDraft)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
                     .font(.system(size: 11.5))
@@ -617,7 +657,7 @@ private struct QuickElementEditBar: View {
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                 }
-                .help("调整字号")
+                .help(L10n.s("调整字号", "Adjust Font Size"))
             }
 
             Button {
@@ -628,7 +668,7 @@ private struct QuickElementEditBar: View {
                     .frame(width: 24, height: 22)
             }
             .buttonStyle(.plain)
-            .help(node.isHidden ? "显示图层" : "隐藏图层")
+            .help(node.isHidden ? L10n.s("显示图层", "Show Layer") : L10n.s("隐藏图层", "Hide Layer"))
 
             Button {
                 doc.deleteNode(nodeID: node.id)
@@ -639,7 +679,7 @@ private struct QuickElementEditBar: View {
                     .frame(width: 24, height: 22)
             }
             .buttonStyle(.plain)
-            .help("删除选中元素")
+            .help(L10n.s("删除选中元素", "Delete Selected Element"))
 
             if doc.canUndo {
                 Button { doc.undo() } label: {
@@ -648,12 +688,12 @@ private struct QuickElementEditBar: View {
                         .frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
-                .help("撤销 (⌘Z)")
+                .help(L10n.s("撤销 (⌘Z)", "Undo (⌘Z)"))
             }
 
             Divider().frame(height: 14)
 
-            Button("完成") {
+            Button(L10n.s("完成", "Done")) {
                 if node.tag == "text" || node.tag == "tspan", textDraft != (node.textContent ?? "") {
                     doc.setText(nodeID: node.id, text: textDraft)
                 }
@@ -675,6 +715,7 @@ private struct QuickElementEditBar: View {
 
 private struct QuickZoomReadout: View {
     @ObservedObject var controller: SVGCanvasController
+    @ObservedObject private var l10n = L10n.shared
 
     var body: some View {
         HStack(spacing: 4) {
@@ -685,7 +726,7 @@ private struct QuickZoomReadout: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
-            .help("缩小 (⌘-)")
+            .help(L10n.s("缩小 (⌘-)", "Zoom Out (⌘-)"))
 
             Text("\(Int(round(controller.zoom * 100)))%")
                 .font(.system(size: 11, design: .monospaced))
@@ -699,7 +740,7 @@ private struct QuickZoomReadout: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
-            .help("放大 (⌘+)")
+            .help(L10n.s("放大 (⌘+)", "Zoom In (⌘+)"))
 
             Divider().frame(height: 12).padding(.horizontal, 2)
 
@@ -707,13 +748,13 @@ private struct QuickZoomReadout: View {
                 HStack(spacing: 3) {
                     Image(systemName: "scope")
                         .font(.system(size: 11))
-                    Text("居中")
+                    Text(L10n.s("居中", "Fit"))
                         .font(.system(size: 11))
                 }
                 .foregroundStyle(.primary)
             }
             .buttonStyle(.plain)
-            .help("居中适应画布（双击空白处也可居中，⌘0）")
+            .help(L10n.s("居中适应画布（双击空白处也可居中，⌘0）", "Zoom to Fit (Double-click canvas or ⌘0)"))
         }
     }
 }

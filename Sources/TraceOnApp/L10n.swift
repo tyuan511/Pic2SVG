@@ -36,9 +36,9 @@ final class L10n: ObservableObject {
     nonisolated private static let key = "appLanguage"
 
     @Published var preference: AppLanguage {
-        didSet {
-            guard oldValue != preference else { return }
-            UserDefaults.standard.set(preference.rawValue, forKey: Self.key)
+        willSet {
+            guard newValue != preference else { return }
+            UserDefaults.standard.set(newValue.rawValue, forKey: Self.key)
         }
     }
 
