@@ -17,10 +17,10 @@ public enum Precision: String, CaseIterable, Sendable {
 
     var quantizesLanguage: Bool { self != .bf16 }
     var expertBits: Int { self == .int4experts ? 4 : 8 }
-    var cacheDirectoryName: String { self == .int4experts ? "traceon-int4e" : "traceon-int8" }
+    var cacheDirectoryName: String { self == .int4experts ? "pic2svg-int4e" : "pic2svg-int8" }
 }
 
-public enum TraceOnError: Error, CustomStringConvertible {
+public enum Pic2SVGError: Error, CustomStringConvertible {
     case missingFile(String)
     case badCheckpoint(String)
     case invalidOutput(String)
@@ -60,7 +60,7 @@ public final class UnlimitedSVGModel {
         // (SAM supplies the patch tokens) — the reference leaves it out as well.
         let leftover = bag.remaining.filter { $0 != "vision_model.embeddings.patch_embedding.weight" }
         if !leftover.isEmpty {
-            print("[TraceOn] 警告: \(leftover.count) 个未使用的权重键, 例如 \(leftover.prefix(5).joined(separator: ", "))")
+            print("[Pic2SVG] 警告: \(leftover.count) 个未使用的权重键, 例如 \(leftover.prefix(5).joined(separator: ", "))")
         }
     }
 
@@ -71,11 +71,11 @@ public final class UnlimitedSVGModel {
     public static func prequantizedPrecision(modelDir: URL) throws -> Precision? {
         let configURL = modelDir.appendingPathComponent("config.json")
         guard FileManager.default.fileExists(atPath: configURL.path) else {
-            throw TraceOnError.missingFile(configURL.path)
+            throw Pic2SVGError.missingFile(configURL.path)
         }
         let data = try Data(contentsOf: configURL)
         guard let config = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw TraceOnError.badCheckpoint("config.json 必须是 JSON 对象")
+            throw Pic2SVGError.badCheckpoint("config.json 必须是 JSON 对象")
         }
         guard config["model_type"] as? String == "deepseekocr" else { return nil }
         guard let rawQuantization = config["quantization"] else {
@@ -84,12 +84,12 @@ public final class UnlimitedSVGModel {
         guard let quantization = rawQuantization as? [String: Any],
               quantization["group_size"] as? Int == 64,
               quantization["mode"] as? String == "affine" else {
-            throw TraceOnError.badCheckpoint("预量化模型需要使用 group 64 仿射量化")
+            throw Pic2SVGError.badCheckpoint("预量化模型需要使用 group 64 仿射量化")
         }
         switch quantization["bits"] as? Int {
         case 4: return .int4experts
         case 8: return .int8
-        default: throw TraceOnError.badCheckpoint("目前支持 Xylolabs MLX 4-bit 和 8-bit 预量化模型")
+        default: throw Pic2SVGError.badCheckpoint("目前支持 Xylolabs MLX 4-bit 和 8-bit 预量化模型")
         }
     }
 
@@ -131,7 +131,7 @@ public final class UnlimitedSVGModel {
 
         let shard = FileManager.default.fileExists(atPath: primary.path) ? primary : fallback
         guard FileManager.default.fileExists(atPath: shard.path) else {
-            throw TraceOnError.missingFile(primary.path)
+            throw Pic2SVGError.missingFile(primary.path)
         }
 
         if precision.quantizesLanguage {
@@ -158,7 +158,7 @@ public final class UnlimitedSVGModel {
 
     /// Cache location for the converted INT8 checkpoint (next to the official one).
     public static func int8CacheDirectory(for modelDir: URL) -> URL {
-        modelDir.appendingPathComponent("traceon-int8", isDirectory: true)
+        modelDir.appendingPathComponent("pic2svg-int8", isDirectory: true)
     }
 
     public static func cacheDirectory(for modelDir: URL, precision: Precision) -> URL {
@@ -256,7 +256,7 @@ public final class UnlimitedSVGModel {
             .filter { $0.lastPathComponent.hasPrefix("model-") && $0.pathExtension == "safetensors" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         guard !shards.isEmpty else {
-            throw TraceOnError.missingFile(fallback.path)
+            throw Pic2SVGError.missingFile(fallback.path)
         }
         var merged: [String: MLXArray] = [:]
         for shard in shards {
@@ -289,7 +289,7 @@ public final class UnlimitedSVGModel {
                 target = key
             }
             guard converted.updateValue(array, forKey: target) == nil else {
-                throw TraceOnError.badCheckpoint("重复权重键 \(target)")
+                throw Pic2SVGError.badCheckpoint("重复权重键 \(target)")
             }
         }
 
@@ -317,7 +317,7 @@ public final class UnlimitedSVGModel {
                   let biases = converted[key + ".biases"],
                   !scales.shape.isEmpty, scales.shape == biases.shape,
                   weight.shape == Array(scales.shape.dropLast()) + [scales.dim(-1) * 64 * bits / 32] else {
-                throw TraceOnError.badCheckpoint("\(key) 不是预期的 \(bits)-bit、group 64 权重")
+                throw Pic2SVGError.badCheckpoint("\(key) 不是预期的 \(bits)-bit、group 64 权重")
             }
         }
         return converted
@@ -486,7 +486,7 @@ public final class UnlimitedSVGModel {
                 for i in 0..<SVGModelConfig.nRoutedExperts {
                     let key = "model.layers.\(layer).mlp.experts.\(i).\(projection).weight"
                     guard let t = weights[key] else {
-                        throw TraceOnError.badCheckpoint("缺少专家权重 \(key)")
+                        throw Pic2SVGError.badCheckpoint("缺少专家权重 \(key)")
                     }
                     if quantizeExperts {
                         let (qv, sv, bv) = MLX.quantized(t, groupSize: 64, bits: expertBits, mode: .affine)
@@ -523,7 +523,7 @@ public final class UnlimitedSVGModel {
                 v = v.transposed(0, 2, 3, 1)   // conv (O, I, KH, KW) → NHWC filter (O, KH, KW, I)
             }
             if converted[target] != nil {
-                throw TraceOnError.badCheckpoint("重复权重键 \(target)")
+                throw Pic2SVGError.badCheckpoint("重复权重键 \(target)")
             }
             converted[target] = v
         }

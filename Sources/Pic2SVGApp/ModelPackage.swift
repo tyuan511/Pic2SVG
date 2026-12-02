@@ -40,7 +40,7 @@ enum ModelPackage: String {
 
     var directory: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return support.appendingPathComponent("TraceOn/models/\(repoID)/\(revision)", isDirectory: true)
+        return support.appendingPathComponent("Pic2SVG/models/\(repoID)/\(revision)", isDirectory: true)
     }
 
     struct File: Sendable {

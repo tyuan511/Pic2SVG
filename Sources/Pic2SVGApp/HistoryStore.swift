@@ -1,5 +1,5 @@
 // HistoryStore.swift — Persistent conversion & edit history stored under
-// ~/Library/Application Support/TraceOn/History, with headless WebKit SVG
+// ~/Library/Application Support/Pic2SVG/History, with headless WebKit SVG
 // thumbnail rendering cached as PNG on disk.
 
 import AppKit
@@ -32,7 +32,7 @@ final class HistoryStore: ObservableObject {
 
     init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        directory = appSupport.appendingPathComponent("TraceOn/History", isDirectory: true)
+        directory = appSupport.appendingPathComponent("Pic2SVG/History", isDirectory: true)
         indexURL = directory.appendingPathComponent("index.json")
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         loadIndex()

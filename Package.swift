@@ -2,14 +2,14 @@
 import PackageDescription
 
 let package = Package(
-    name: "TraceOn",
+    name: "Pic2SVG",
     platforms: [
         .macOS("15.0")
     ],
     products: [
-        .library(name: "TraceOnKit", targets: ["TraceOnKit"]),
-        .executable(name: "svgtrace", targets: ["TraceOnCLI"]),
-        .executable(name: "TraceOnApp", targets: ["TraceOnApp"]),
+        .library(name: "Pic2SVGKit", targets: ["Pic2SVGKit"]),
+        .executable(name: "pic2svg", targets: ["Pic2SVGCLI"]),
+        .executable(name: "Pic2SVGApp", targets: ["Pic2SVGApp"]),
     ],
     dependencies: [
         // MLX Swift (Metal inference)
@@ -21,7 +21,7 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "TraceOnKit",
+            name: "Pic2SVGKit",
             dependencies: [
                 .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXNN", package: "mlx-swift"),
@@ -31,20 +31,20 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "TraceOnCLI",
-            dependencies: ["TraceOnKit"]
+            name: "Pic2SVGCLI",
+            dependencies: ["Pic2SVGKit"]
         ),
         .executableTarget(
-            name: "TraceOnApp",
-            dependencies: ["TraceOnKit"]
+            name: "Pic2SVGApp",
+            dependencies: ["Pic2SVGKit"]
         ),
         .executableTarget(
             name: "MMBench",
             dependencies: [.product(name: "MLX", package: "mlx-swift"), .product(name: "MLXFast", package: "mlx-swift"), .product(name: "MLXRandom", package: "mlx-swift")]
         ),
         .executableTarget(
-            name: "TraceOnCheck",
-            dependencies: ["TraceOnKit"]
+            name: "Pic2SVGCheck",
+            dependencies: ["Pic2SVGKit"]
         ),
     ]
 )

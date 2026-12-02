@@ -47,7 +47,7 @@ enum UpdateCheckState: Equatable {
 
 @MainActor
 final class UpdateManager: ObservableObject {
-    static let repoSlug = "tyuan511/traceon"
+    static let repoSlug = "tyuan511/Pic2SVG"
     static let checkIntervalSeconds: TimeInterval = 24 * 60 * 60 // Once per day
 
     private enum Keys {
@@ -129,7 +129,7 @@ final class UpdateManager: ObservableObject {
             }
             var req = URLRequest(url: url, timeoutInterval: 15)
             req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            req.setValue("TraceOn/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+            req.setValue("Pic2SVG/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
             let (data, response) = try await URLSession.shared.data(for: req)
             guard let http = response as? HTTPURLResponse else {
@@ -204,7 +204,7 @@ final class UpdateManager: ObservableObject {
         }
 
         let tempDMG = FileManager.default.temporaryDirectory
-            .appendingPathComponent("TraceOn-\(release.cleanVersion).dmg")
+            .appendingPathComponent("Pic2SVG-\(release.cleanVersion).dmg")
         try? FileManager.default.removeItem(at: tempDMG)
 
         state = .downloading(progress: 0, receivedBytes: 0, totalBytes: asset.size)
@@ -262,9 +262,9 @@ final class UpdateManager: ObservableObject {
         do {
             let result = try await Task.detached(priority: .userInitiated) { () -> (stagedDir: URL, stagedApp: URL) in
                 let mountDir = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("traceon-mount-\(UUID().uuidString)")
+                    .appendingPathComponent("pic2svg-mount-\(UUID().uuidString)")
                 let stagedDir = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("traceon-stage-\(UUID().uuidString)")
+                    .appendingPathComponent("pic2svg-stage-\(UUID().uuidString)")
                 try FileManager.default.createDirectory(at: mountDir, withIntermediateDirectories: true)
                 try FileManager.default.createDirectory(at: stagedDir, withIntermediateDirectories: true)
 
@@ -287,13 +287,13 @@ final class UpdateManager: ObservableObject {
                                   userInfo: [NSLocalizedDescriptionKey: L10n.s("无法挂载更新镜像", "Failed to mount update DMG")])
                 }
 
-                let sourceApp = mountDir.appendingPathComponent("TraceOn.app")
+                let sourceApp = mountDir.appendingPathComponent("Pic2SVG.app")
                 guard FileManager.default.fileExists(atPath: sourceApp.path) else {
                     throw NSError(domain: "UpdateManager", code: -1,
-                                  userInfo: [NSLocalizedDescriptionKey: L10n.s("镜像中未找到 TraceOn.app", "TraceOn.app not found in DMG")])
+                                  userInfo: [NSLocalizedDescriptionKey: L10n.s("镜像中未找到 Pic2SVG.app", "Pic2SVG.app not found in DMG")])
                 }
 
-                let stagedApp = stagedDir.appendingPathComponent("TraceOn.app")
+                let stagedApp = stagedDir.appendingPathComponent("Pic2SVG.app")
                 let copy = Process()
                 copy.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
                 copy.arguments = [sourceApp.path, stagedApp.path]

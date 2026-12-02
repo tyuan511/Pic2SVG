@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/images/logo.png" alt="TraceOn Logo" width="128" />
+<img src="docs/images/logo.png" alt="Pic2SVG Logo" width="128" />
 
-# TraceOn
+# Pic2SVG
 
 *Native macOS image vectorization client powered by Baidu Unlimited-SVG — pure Swift + MLX on Apple Silicon, no Python required.*
 
@@ -20,12 +20,12 @@
 
 ---
 
-**TraceOn** turns diagrams, flowcharts, UI screenshots, line art, and logos into **structured, layered, editable SVG** completely locally on Apple Silicon. Built on [baidu/Unlimited-SVG](https://github.com/baidu/Unlimited-SVG) (3.3B MoE, 0.5B activated per token) with an independent **pure Swift + MLX (Metal)** inference kernel — zero Python or PyTorch runtime dependencies.
+**Pic2SVG** turns diagrams, flowcharts, UI screenshots, line art, and logos into **structured, layered, editable SVG** completely locally on Apple Silicon. Built on [baidu/Unlimited-SVG](https://github.com/baidu/Unlimited-SVG) (3.3B MoE, 0.5B activated per token) with an independent **pure Swift + MLX (Metal)** inference kernel — zero Python or PyTorch runtime dependencies.
 
-Instead of producing a flat soup of traced paths, TraceOn preserves semantic `<g id="…">` groups, crisp `<path>` geometry, and OCR-extracted `<text>` elements (`data-ocr`) that you can inspect, edit, and export directly.
+Instead of producing a flat soup of traced paths, Pic2SVG preserves semantic `<g id="…">` groups, crisp `<path>` geometry, and OCR-extracted `<text>` elements (`data-ocr`) that you can inspect, edit, and export directly.
 
 <div align="center">
-  <img src="docs/images/ui-vector-layers.png" alt="TraceOn macOS app showing a vectorized cloud architecture diagram with 162 interactive SVG layers and quick-edit bar" width="900" />
+  <img src="docs/images/ui-vector-layers.png" alt="Pic2SVG macOS app showing a vectorized cloud architecture diagram with 162 interactive SVG layers and quick-edit bar" width="900" />
   <br><sub>Vectorized 15-node cloud architecture diagram (4,296 tokens, 162 DOM layers) with interactive bounding box, quick-edit bar, and layer tree.</sub>
 </div>
 
@@ -57,7 +57,7 @@ Instead of producing a flat soup of traced paths, TraceOn preserves semantic `<g
 <summary>More screenshots: Welcome & Drag-and-Drop view</summary>
 <br>
 <div align="center">
-  <img src="docs/images/ui-welcome.png" alt="TraceOn welcome screen with drag-and-drop and recent history cards" width="840" />
+  <img src="docs/images/ui-welcome.png" alt="Pic2SVG welcome screen with drag-and-drop and recent history cards" width="840" />
 </div>
 </details>
 
@@ -72,21 +72,21 @@ Instead of producing a flat soup of traced paths, TraceOn preserves semantic `<g
 ### Build the macOS App
 
 ```sh
-git clone https://github.com/you/traceon && cd traceon
-./build-app.sh            # Builds dist/TraceOn.app
-open dist/TraceOn.app
+git clone https://github.com/tyuan511/Pic2SVG && cd Pic2SVG
+./build-app.sh            # Builds dist/Pic2SVG.app
+open dist/Pic2SVG.app
 ```
 
-On first launch, open the model menu in the top-right toolbar (or **Settings**) to download the recommended pre-quantized MLX model (`4-bit` on `< 16 GB` Macs, `8-bit` on `>= 16 GB` Macs), or point TraceOn to an existing local `baidu/Unlimited-SVG` checkpoint directory.
+On first launch, open the model menu in the top-right toolbar (or **Settings**) to download the recommended pre-quantized MLX model (`4-bit` on `< 16 GB` Macs, `8-bit` on `>= 16 GB` Macs), or point Pic2SVG to an existing local `baidu/Unlimited-SVG` checkpoint directory.
 
 > [!TIP]
-> You can drag & drop PNG, JPG, WebP, HEIC, or existing `.svg` files onto the window, paste from the clipboard (`⌘⇧V`), or open files directly from Finder with TraceOn.
+> You can drag & drop PNG, JPG, WebP, HEIC, or existing `.svg` files onto the window, paste from the clipboard (`⌘⇧V`), or open files directly from Finder with Pic2SVG.
 
-### Use the CLI (`svgtrace`)
+### Use the CLI (`pic2svg`)
 
 ```sh
-swift build -c release --product svgtrace
-.build/release/svgtrace examples/chart.png --model /path/to/Unlimited-SVG --out output --int8 --stream
+swift build -c release --product pic2svg
+.build/release/pic2svg examples/chart.png --model /path/to/Unlimited-SVG --out output --int8 --stream
 ```
 
 CLI flags:
@@ -99,7 +99,7 @@ CLI flags:
 
 ## Architecture
 
-TraceOn implements the entire `baidu/Unlimited-SVG` multimodal pipeline in Swift (`TraceOnKit`) using `mlx-swift`:
+Pic2SVG implements the entire `baidu/Unlimited-SVG` multimodal pipeline in Swift (`Pic2SVGKit`) using `mlx-swift`:
 
 ```mermaid
 flowchart LR
@@ -113,10 +113,10 @@ flowchart LR
 
 ```text
 Sources/
-  TraceOnKit/     Pure-Swift MLX inference kernel (SAM, DeepCLIP, DeepSeek-V2 MoE, Bicubic, SVGExtract)
-  TraceOnApp/     Native SwiftUI + WebKit macOS desktop app (canvas, layers, compare, code editor, downloader)
-  TraceOnCLI/     `svgtrace` command-line tool
-  TraceOnCheck/   Numerical parity & layer-by-layer verification against Python MLX
+  Pic2SVGKit/     Pure-Swift MLX inference kernel (SAM, DeepCLIP, DeepSeek-V2 MoE, Bicubic, SVGExtract)
+  Pic2SVGApp/     Native SwiftUI + WebKit macOS desktop app (canvas, layers, compare, code editor, downloader)
+  Pic2SVGCLI/     `pic2svg` command-line tool
+  Pic2SVGCheck/   Numerical parity & layer-by-layer verification against Python MLX
 ```
 
 Key implementation details:
@@ -136,14 +136,14 @@ Measured back-to-back on **Apple M2 (16 GB)** using `examples/chart.png` (417 to
 | Official PyTorch · CPU · BF16 † | — | 270.0 s | 25.0 s | 19.5 tok/s | 309.0 s | — |
 | Reference Python MLX · BF16 | — | 5.5 s | 1.6 s | 54.9 tok/s | 14.7 s | 7.3 GiB |
 | Reference Python MLX · INT8 | — | 5.6 s | 1.4 s | 92–104 tok/s | 11.5 s | 4.6 GiB |
-| **TraceOnKit (Swift) · BF16** | 2.5–5.0 s | 5.2–5.8 s | 1.6 s | 46–60 tok/s | 13–15 s | ~8.2 GB |
-| **TraceOnKit (Swift) · INT8** | **1.9 s** (cached) | 5.0–5.2 s | 1.7 s | **95–102 tok/s** | **~11 s** | **~5–6 GB** |
+| **Pic2SVGKit (Swift) · BF16** | 2.5–5.0 s | 5.2–5.8 s | 1.6 s | 46–60 tok/s | 13–15 s | ~8.2 GB |
+| **Pic2SVGKit (Swift) · INT8** | **1.9 s** (cached) | 5.0–5.2 s | 1.7 s | **95–102 tok/s** | **~11 s** | **~5–6 GB** |
 
 - **vs. Official PyTorch on Mac**: 2.6× faster vision encoding, 5× faster prefill, and 2× faster decoding over MPS (~30× end-to-end over CPU).
 - **INT8 Quantization**: ~2× decode throughput (`95–102 tok/s`) and lower peak memory (`~5–6 GB` vs. `~8.2 GB` in BF16), making 16 GB Macs comfortable. First-run on-disk INT8 cache creation takes ~10 s (~3.7 GB).
 - **Per-image Time Breakdown (INT8)**: Vision encoding (~45%, compute-bound across four 16,384-token global attention blocks), decoding (~35%), and prefill (~15%).
 
-<sub>† Measured on `examples/testdata.png` (257 tokens). On the 15-node cloud architecture diagram shown above (`Xylolabs/Unlimited-SVG-MLX-8bit`), `svgtrace` completed on M2 in 2.0 s load + 4.99 s vision encode + 1.77 s prefill + 4,296 tokens at 74.6 tok/s.</sub>
+<sub>† Measured on `examples/testdata.png` (257 tokens). On the 15-node cloud architecture diagram shown above (`Xylolabs/Unlimited-SVG-MLX-8bit`), `pic2svg` completed on M2 in 2.0 s load + 4.99 s vision encode + 1.77 s prefill + 4,296 tokens at 74.6 tok/s.</sub>
 
 ## Attribution & Dependencies
 

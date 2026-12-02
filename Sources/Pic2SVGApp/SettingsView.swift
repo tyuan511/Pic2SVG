@@ -2,7 +2,7 @@
 
 import AppKit
 import SwiftUI
-import TraceOnKit
+import Pic2SVGKit
 
 struct SettingsView: View {
     @EnvironmentObject var vm: ConverterViewModel
@@ -105,9 +105,9 @@ struct SettingsView: View {
                 }
             }
 
-            Section(L10n.s("关于 TraceOn", "About TraceOn")) {
+            Section(L10n.s("关于 Pic2SVG", "About Pic2SVG")) {
                 LabeledContent(L10n.s("推理内核", "Engine")) {
-                    Text("TraceOnKit · Swift + MLX (Metal)")
+                    Text("Pic2SVGKit · Swift + MLX (Metal)")
                         .foregroundStyle(.secondary)
                 }
                 LabeledContent(L10n.s("基础模型", "Base Model")) {
@@ -120,10 +120,10 @@ struct SettingsView: View {
                 }
                 LabeledContent("GitHub") {
                     HStack(spacing: 8) {
-                        Link("tyuan511/traceon", destination: URL(string: "https://github.com/tyuan511/traceon")!)
+                        Link("tyuan511/Pic2SVG", destination: URL(string: "https://github.com/tyuan511/Pic2SVG")!)
                             .font(.system(size: 12))
                         Button {
-                            NSWorkspace.shared.open(URL(string: "https://github.com/tyuan511/traceon")!)
+                            NSWorkspace.shared.open(URL(string: "https://github.com/tyuan511/Pic2SVG")!)
                         } label: {
                             Label(L10n.s("去点 Star", "Star on GitHub"), systemImage: "star.fill")
                         }

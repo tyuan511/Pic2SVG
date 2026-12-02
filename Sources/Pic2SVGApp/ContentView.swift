@@ -3,7 +3,7 @@
 
 import AppKit
 import SwiftUI
-import TraceOnKit
+import Pic2SVGKit
 import UniformTypeIdentifiers
 
 struct ContentView: View {
@@ -57,7 +57,7 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut(duration: 0.16), value: dropTargeted)
-        .navigationTitle(vm.hasAnyDocument ? vm.documentTitle : "TraceOn")
+        .navigationTitle(vm.hasAnyDocument ? vm.documentTitle : "Pic2SVG")
         .toolbar { toolbarContent }
         .sheet(isPresented: $vm.showDownloader) {
             DownloadSheet(

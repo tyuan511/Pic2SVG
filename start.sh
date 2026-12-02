@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# 开发阶段一键启动脚本：增量编译、打包并启动 TraceOn.app
+# 开发阶段一键启动脚本：增量编译、打包并启动 Pic2SVG.app
 # 用法:
 #   ./start.sh                 # Release 增量编译并启动（默认，MLX 推理全速）
 #   ./start.sh -d | --debug    # Debug 增量编译并启动（改 UI 时编译更快）
-#   ./start.sh -n | --no-build # 跳过编译，直接重启 dist/TraceOn.app
+#   ./start.sh -n | --no-build # 跳过编译，直接重启 dist/Pic2SVG.app
 #   ./start.sh -l | --logs     # 前台运行并在终端直接输出日志
 #   ./start.sh [图片路径...]   # 启动并打开指定图片开始转换
 set -euo pipefail
@@ -36,21 +36,21 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-APP="dist/TraceOn.app"
+APP="dist/Pic2SVG.app"
 
 # 关闭已在运行的旧实例，确保加载最新构建
-if pkill -x TraceOn 2>/dev/null; then
+if pkill -x Pic2SVG 2>/dev/null; then
     sleep 0.3
 fi
 
 if [[ "$BUILD" -eq 1 ]]; then
-    echo "▶ 编译 TraceOnApp ($CONFIG)..."
-    swift build -c "$CONFIG" --product TraceOnApp
+    echo "▶ 编译 Pic2SVGApp ($CONFIG)..."
+    swift build -c "$CONFIG" --product Pic2SVGApp
 
     BIN_DIR=".build/$CONFIG"
     rm -rf "$APP"
     mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-    cp "$BIN_DIR/TraceOnApp" "$APP/Contents/MacOS/TraceOn"
+    cp "$BIN_DIR/Pic2SVGApp" "$APP/Contents/MacOS/Pic2SVG"
     cp Resources/Info.plist "$APP/Contents/"
     cp Resources/AppIcon.icns "$APP/Contents/Resources/"
     cp -R "$BIN_DIR/mlx-swift_Cmlx.bundle" "$APP/Contents/Resources/"
@@ -64,7 +64,7 @@ fi
 
 echo "▶ 启动 $APP..."
 if [[ "$LOGS" -eq 1 ]]; then
-    exec "$APP/Contents/MacOS/TraceOn" "${FILES[@]}"
+    exec "$APP/Contents/MacOS/Pic2SVG" "${FILES[@]}"
 elif [[ ${#FILES[@]} -gt 0 ]]; then
     open -a "$PWD/$APP" "${FILES[@]}"
 else

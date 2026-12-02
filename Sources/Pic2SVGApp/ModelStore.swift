@@ -1,10 +1,10 @@
 import Foundation
-import TraceOnKit
+import Pic2SVGKit
 
 enum ModelStore {
     static var legacyDirectory: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return support.appendingPathComponent("TraceOn/models/baidu-Unlimited-SVG", isDirectory: true)
+        return support.appendingPathComponent("Pic2SVG/models/baidu-Unlimited-SVG", isDirectory: true)
     }
 
     static func validate(directory: URL) -> (missing: [String], weightsBytes: Int64, fixedPrecision: Precision?) {

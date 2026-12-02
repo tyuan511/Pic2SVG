@@ -1,11 +1,11 @@
 ---
 name: release
-description: Prepare and publish a new TraceOn version release: generate bilingual release notes under docs/release-note/, bump version in Resources/Info.plist, commit, and push a v* tag to trigger the GitHub Actions release workflow. Use when the user asks to release a version, publish a tag, or prepare release notes.
+description: Prepare and publish a new Pic2SVG version release: generate bilingual release notes under docs/release-note/, bump version in Resources/Info.plist, commit, and push a v* tag to trigger the GitHub Actions release workflow. Use when the user asks to release a version, publish a tag, or prepare release notes.
 ---
 
-# TraceOn Release Workflow
+# Pic2SVG Release Workflow
 
-Follow this procedure when releasing a new version of TraceOn.
+Follow this procedure when releasing a new version of Pic2SVG.
 
 ## 1. Inspect Repository State
 
@@ -30,7 +30,7 @@ Ensure the `docs/release-note/` directory exists.
 Use this bilingual structure:
 
 ```markdown
-# TraceOn <tag>
+# Pic2SVG <tag>
 
 ## 中文
 
@@ -71,7 +71,7 @@ Omit empty subsections (e.g., if there are no bug fixes in an initial release). 
 
 Before tagging, verify the release build compiles cleanly:
 ```sh
-swift build -c release --product TraceOnApp
+swift build -c release --product Pic2SVGApp
 ```
 (Or run `./build-app.sh --dmg <tag>` to also verify `.app` + `.dmg` packaging locally.)
 
@@ -90,5 +90,5 @@ git push origin <tag>
 ## 6. Confirm GitHub Actions Trigger
 
 - Pushing `<tag>` triggers `.github/workflows/release.yml` on `macos-15`.
-- The workflow runs `./build-app.sh --dmg <tag>`, attaches `dist/TraceOn-<tag>-arm64.dmg`, and publishes the GitHub Release with `docs/release-note/<tag>.md` as the release notes.
+- The workflow runs `./build-app.sh --dmg <tag>`, attaches `dist/Pic2SVG-<tag>-arm64.dmg`, and publishes the GitHub Release with `docs/release-note/<tag>.md` as the release notes.
 - If `gh` CLI is available, you can check status with `gh run list --workflow=release.yml --limit 1`.

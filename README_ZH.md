@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/images/logo.png" alt="TraceOn Logo" width="128" />
+<img src="docs/images/logo.png" alt="Pic2SVG Logo" width="128" />
 
-# TraceOn
+# Pic2SVG
 
 *基于 Baidu Unlimited-SVG 的 macOS 原生图片矢量化客户端 —— 纯 Swift + MLX（Apple Silicon）本地推理，无需 Python。*
 
@@ -20,12 +20,12 @@
 
 ---
 
-**TraceOn** 是一款运行在 Apple Silicon Mac 上的**本地图片矢量化（Image-to-SVG）工具**，可将架构图、流程图、UI 截图、线稿与 Logo 重绘为**结构化、分层、可编辑的 SVG**。底层基于 [baidu/Unlimited-SVG](https://github.com/baidu/Unlimited-SVG)（3.3B MoE，每 token 激活 0.5B），推理内核完全使用 **纯 Swift + MLX（Metal）** 实现，不依赖 Python 或 PyTorch。
+**Pic2SVG** 是一款运行在 Apple Silicon Mac 上的**本地图片矢量化（Image-to-SVG）工具**，可将架构图、流程图、UI 截图、线稿与 Logo 重绘为**结构化、分层、可编辑的 SVG**。底层基于 [baidu/Unlimited-SVG](https://github.com/baidu/Unlimited-SVG)（3.3B MoE，每 token 激活 0.5B），推理内核完全使用 **纯 Swift + MLX（Metal）** 实现，不依赖 Python 或 PyTorch。
 
-与传统“扁平路径堆砌”的矢量化工具不同，TraceOn 会保留语义化的 `<g id="…">` 分组、清晰的 `<path>` 矢量路径以及带有 `data-ocr` 文本的可编辑 `<text>` 元素，方便直接在客户端内调整或导出继续编辑。
+与传统“扁平路径堆砌”的矢量化工具不同，Pic2SVG 会保留语义化的 `<g id="…">` 分组、清晰的 `<path>` 矢量路径以及带有 `data-ocr` 文本的可编辑 `<text>` 元素，方便直接在客户端内调整或导出继续编辑。
 
 <div align="center">
-  <img src="docs/images/ui-vector-layers.png" alt="TraceOn macOS 客户端界面：复杂云架构图矢量化结果、162 个交互式 SVG 图层与快捷编辑栏" width="900" />
+  <img src="docs/images/ui-vector-layers.png" alt="Pic2SVG macOS 客户端界面：复杂云架构图矢量化结果、162 个交互式 SVG 图层与快捷编辑栏" width="900" />
   <br><sub>15 节点云架构图矢量化效果（共 4,296 tokens、162 个 DOM 图层），支持画布框选、底部快捷编辑栏与右侧图层树筛选。</sub>
 </div>
 
@@ -57,7 +57,7 @@
 <summary>更多截图：欢迎页与历史记录卡片</summary>
 <br>
 <div align="center">
-  <img src="docs/images/ui-welcome.png" alt="TraceOn 启动欢迎页与历史记录" width="840" />
+  <img src="docs/images/ui-welcome.png" alt="Pic2SVG 启动欢迎页与历史记录" width="840" />
 </div>
 </details>
 
@@ -72,21 +72,21 @@
 ### 编译并启动 macOS 客户端
 
 ```sh
-git clone https://github.com/you/traceon && cd traceon
-./build-app.sh            # 构建产物位于 dist/TraceOn.app
-open dist/TraceOn.app
+git clone https://github.com/tyuan511/Pic2SVG && cd Pic2SVG
+./build-app.sh            # 构建产物位于 dist/Pic2SVG.app
+open dist/Pic2SVG.app
 ```
 
 首次启动后，点击右上角工具栏的模型菜单（或打开「设置」）即可下载本机推荐的预量化 MLX 权重（`< 16 GiB` 内存默认推荐 `4-bit`，`>= 16 GiB` 默认推荐 `8-bit`），也可直接指定本地已下载好的 `baidu/Unlimited-SVG` 权重目录。
 
 > [!TIP]
-> 支持直接将 PNG、JPG、WebP、HEIC 或已有 `.svg` 文件拖入窗口、从剪贴板粘贴（`⌘⇧V`），或在访达中右键「使用 TraceOn 打开」。
+> 支持直接将 PNG、JPG、WebP、HEIC 或已有 `.svg` 文件拖入窗口、从剪贴板粘贴（`⌘⇧V`），或在访达中右键「使用 Pic2SVG 打开」。
 
-### 命令行工具（`svgtrace`）
+### 命令行工具（`pic2svg`）
 
 ```sh
-swift build -c release --product svgtrace
-.build/release/svgtrace examples/chart.png --model /path/to/Unlimited-SVG --out output --int8 --stream
+swift build -c release --product pic2svg
+.build/release/pic2svg examples/chart.png --model /path/to/Unlimited-SVG --out output --int8 --stream
 ```
 
 常用参数：
@@ -99,7 +99,7 @@ swift build -c release --product svgtrace
 
 ## 技术架构
 
-TraceOn 在 `TraceOnKit` 中基于 `mlx-swift` 完整实现了 `baidu/Unlimited-SVG` 多模态推理管线：
+Pic2SVG 在 `Pic2SVGKit` 中基于 `mlx-swift` 完整实现了 `baidu/Unlimited-SVG` 多模态推理管线：
 
 ```mermaid
 flowchart LR
@@ -113,10 +113,10 @@ flowchart LR
 
 ```text
 Sources/
-  TraceOnKit/     纯 Swift MLX 推理内核（SAM、DeepCLIP、DeepSeek-V2 MoE、Bicubic、SVGExtract）
-  TraceOnApp/     SwiftUI + WebKit 原生 macOS 客户端（画布、图层、对比、代码编辑、模型下载）
-  TraceOnCLI/     `svgtrace` 命令行工具
-  TraceOnCheck/   逐层数值对齐校验工具（对拍 Python MLX 参考实现）
+  Pic2SVGKit/     纯 Swift MLX 推理内核（SAM、DeepCLIP、DeepSeek-V2 MoE、Bicubic、SVGExtract）
+  Pic2SVGApp/     SwiftUI + WebKit 原生 macOS 客户端（画布、图层、对比、代码编辑、模型下载）
+  Pic2SVGCLI/     `pic2svg` 命令行工具
+  Pic2SVGCheck/   逐层数值对齐校验工具（对拍 Python MLX 参考实现）
 ```
 
 关键工程实现：
@@ -136,11 +136,11 @@ Sources/
 | 官方 PyTorch · CPU · BF16 † | — | 270.0 s | 25.0 s | 19.5 tok/s | 309.0 s | — |
 | 参考 Python MLX · BF16 | — | 5.5 s | 1.6 s | 54.9 tok/s | 14.7 s | 7.3 GiB |
 | 参考 Python MLX · INT8 | — | 5.6 s | 1.4 s | 92–104 tok/s | 11.5 s | 4.6 GiB |
-| **TraceOnKit (Swift) · BF16** | 2.5–5.0 s | 5.2–5.8 s | 1.6 s | 46–60 tok/s | 13–15 s | ~8.2 GB |
-| **TraceOnKit (Swift) · INT8** | **1.9 s**（缓存后） | 5.0–5.2 s | 1.7 s | **95–102 tok/s** | **~11 s** | **~5–6 GB** |
+| **Pic2SVGKit (Swift) · BF16** | 2.5–5.0 s | 5.2–5.8 s | 1.6 s | 46–60 tok/s | 13–15 s | ~8.2 GB |
+| **Pic2SVGKit (Swift) · INT8** | **1.9 s**（缓存后） | 5.0–5.2 s | 1.7 s | **95–102 tok/s** | **~11 s** | **~5–6 GB** |
 
 - **对比官方 PyTorch（Mac）**：相对 MPS，视觉编码提速 2.6×、Prefill 提速 5×、解码提速 2×；相对 CPU 端到端提速约 30×。
-- **INT8 量化收益**：解码速度翻倍（`95–102 tok/s`），峰值内存降至约 `5–6 GB`，16 GB 内存 Mac 可稳定流畅运行；首次使用时会在模型目录生成 `traceon-int8/` 磁盘缓存（约 3.7 GB，耗时约 10 s）。
+- **INT8 量化收益**：解码速度翻倍（`95–102 tok/s`），峰值内存降至约 `5–6 GB`，16 GB 内存 Mac 可稳定流畅运行；首次使用时会在模型目录生成 `pic2svg-int8/` 磁盘缓存（约 3.7 GB，耗时约 10 s）。
 - **单图耗时构成（INT8）**：视觉编码约占 45%（4 个 16,384-token 全局注意力块，属算力受限，随 GPU 规模线性提升）、解码约 35%、Prefill 约 15%。
 
 <sub>† 使用 `examples/testdata.png`（257 tokens）测试。上方展示的 15 节点云架构图（`Xylolabs/Unlimited-SVG-MLX-8bit`）在 M2 上实测：加载 2.0 s + 视觉编码 4.99 s + Prefill 1.77 s + 生成 4,296 tokens（74.6 tok/s）。</sub>

@@ -5,7 +5,7 @@ import AppKit
 import Combine
 import Foundation
 import MLX
-import TraceOnKit
+import Pic2SVGKit
 import UniformTypeIdentifiers
 
 enum AppPhase: Equatable {
@@ -350,7 +350,7 @@ final class ConverterViewModel: ObservableObject {
 
     func loadImageData(_ data: Data) {
         let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("traceon-\(UUID().uuidString.prefix(8)).png")
+            .appendingPathComponent("pic2svg-\(UUID().uuidString.prefix(8)).png")
         do {
             try data.write(to: tmp)
             loadImage(tmp)
@@ -544,7 +544,7 @@ final class ConverterViewModel: ObservableObject {
     }
 
     private func debugDump(_ svg: String, stats: GenerationStats) {
-        guard let path = ProcessInfo.processInfo.environment["TRACEON_DEBUG_OUT"] else { return }
+        guard let path = ProcessInfo.processInfo.environment["PIC2SVG_DEBUG_OUT"] else { return }
         try? svg.write(toFile: path, atomically: true, encoding: .utf8)
         let meta = String(format: "tokens=%d tps=%.1f encode=%.2f prefill=%.2f decode=%.2f stop=%@",
                           stats.tokens, stats.tokensPerSecond, stats.encodeSeconds, stats.prefillSeconds,
@@ -570,7 +570,7 @@ final class ConverterViewModel: ObservableObject {
                     self.phase = .loadingModel(message)
                 }
             }
-            let tok = try TraceOnTokenizer(modelDir: dir)
+            let tok = try Pic2SVGTokenizer(modelDir: dir)
             return SVGGenerator(model: model, tokenizer: tok)
         }.value
         generator = gen

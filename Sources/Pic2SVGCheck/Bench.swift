@@ -1,8 +1,8 @@
-// Bench.swift — per-stage timing for the kernel. Run via `TraceOnCheck <model> bench <image> [--int8] [--cache-mib N] [--steps N]`.
+// Bench.swift — per-stage timing for the kernel. Run via `Pic2SVGCheck <model> bench <image> [--int8] [--cache-mib N] [--steps N]`.
 
 import Foundation
 import MLX
-import TraceOnKit
+import Pic2SVGKit
 
 enum Bench {
     static func now() -> Double { CFAbsoluteTimeGetCurrent() }
@@ -31,7 +31,7 @@ enum Bench {
         sync()
         print(String(format: "load (vision=%@): %.2fs", visionDType == .float16 ? "fp16" : "bf16", now() - t))
 
-        let tok = try TraceOnTokenizer(modelDir: modelDir)
+        let tok = try Pic2SVGTokenizer(modelDir: modelDir)
         let ids = tok.promptIds()
         t = now()
         let prepared = try ImagePreprocess.prepare(at: image)

@@ -14,5 +14,5 @@
     <path d="M140,115 L163,115"/><path d="M305,115 L328,115"/><path d="M460,115 L483,115"/><path d="M615,115 L638,115"/>
     <path d="M770,110 C790,110 780,65 793,65"/><path d="M877,110 L877,128"/>
   </g>
-  <text x="20" y="30" font-size="14" fill="#8b98a9" font-family="-apple-system,PingFang SC,sans-serif">TraceOn · 纯 Swift + MLX(Metal) · 全程本地</text>
+  <text x="20" y="30" font-size="14" fill="#8b98a9" font-family="-apple-system,PingFang SC,sans-serif">Pic2SVG · 纯 Swift + MLX(Metal) · 全程本地</text>
 </svg>

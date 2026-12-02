@@ -45,7 +45,7 @@ public enum GenerationEvent: Sendable {
 
 public final class SVGGenerator {
     let model: UnlimitedSVGModel
-    let tokenizer: TraceOnTokenizer
+    let tokenizer: Pic2SVGTokenizer
     let caches: [KVCache]
     public var maxTokens: Int = SVGModelConfig.defaultMaxTokens
     /// Sampling temperature; 0 = deterministic greedy argmax (default).
@@ -56,7 +56,7 @@ public final class SVGGenerator {
     /// Overlap the next GPU step with host-side token consumption.
     public var pipeline = true
 
-    public init(model: UnlimitedSVGModel, tokenizer: TraceOnTokenizer) {
+    public init(model: UnlimitedSVGModel, tokenizer: Pic2SVGTokenizer) {
         self.model = model
         self.tokenizer = tokenizer
         self.caches = model.language.makeCaches()

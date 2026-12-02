@@ -5,14 +5,14 @@ import Foundation
 import Tokenizers
 import Hub
 
-public final class TraceOnTokenizer {
+public final class Pic2SVGTokenizer {
     public let tokenizer: Tokenizer
 
     public init(modelDir: URL) throws {
         let tokURL = modelDir.appendingPathComponent("tokenizer.json")
         let cfgURL = modelDir.appendingPathComponent("tokenizer_config.json")
         guard FileManager.default.fileExists(atPath: tokURL.path) else {
-            throw TraceOnError.missingFile(tokURL.path)
+            throw Pic2SVGError.missingFile(tokURL.path)
         }
         let tokData = try Data(contentsOf: tokURL)
         var cfgData: Data
@@ -34,12 +34,12 @@ public final class TraceOnTokenizer {
     private func validate() throws {
         let suffix = tokenizer.encode(text: " SVG:", addSpecialTokens: false)
         guard suffix == SVGModelConfig.expectedSuffix else {
-            throw TraceOnError.badCheckpoint(
+            throw Pic2SVGError.badCheckpoint(
                 "tokenizer 与已审校 checkpoint 不一致: \" SVG:\" → \(suffix), 期望 \(SVGModelConfig.expectedSuffix)")
         }
         let imageId = tokenizer.convertTokenToId("<image>")
         guard imageId == SVGModelConfig.imageTokenId else {
-            throw TraceOnError.badCheckpoint("<image> id = \(String(describing: imageId)), 期望 \(SVGModelConfig.imageTokenId)")
+            throw Pic2SVGError.badCheckpoint("<image> id = \(String(describing: imageId)), 期望 \(SVGModelConfig.imageTokenId)")
         }
     }
 
@@ -53,11 +53,11 @@ public final class TraceOnTokenizer {
 
     /// Incremental detokenizer that holds back incomplete UTF-8 sequences.
     public final class Detokenizer {
-        let tokenizer: TraceOnTokenizer
+        let tokenizer: Pic2SVGTokenizer
         var pending: [Int] = []
         public private(set) var text = ""
 
-        init(_ tokenizer: TraceOnTokenizer) {
+        init(_ tokenizer: Pic2SVGTokenizer) {
             self.tokenizer = tokenizer
         }
 

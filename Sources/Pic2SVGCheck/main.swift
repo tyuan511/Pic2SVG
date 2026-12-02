@@ -1,6 +1,6 @@
-// TraceOnCheck — verification harness for the TraceOnKit kernel.
+// Pic2SVGCheck — verification harness for the Pic2SVGKit kernel.
 //
-//   TraceOnCheck <model-dir> [--image <img> --dump <dir>]
+//   Pic2SVGCheck <model-dir> [--image <img> --dump <dir>]
 //
 // 1. tokenizer sanity (prompt ids, special tokens)
 // 2. checkpoint key remap completeness + shapes
@@ -9,10 +9,10 @@
 
 import Foundation
 import MLX
-import TraceOnKit
+import Pic2SVGKit
 
 @main
-struct TraceOnCheck {
+struct Pic2SVGCheck {
     static func main() throws {
         var args = Array(CommandLine.arguments.dropFirst())
         var modelDir = URL(fileURLWithPath: "DL")
@@ -27,7 +27,7 @@ struct TraceOnCheck {
             switch arg {
             case "bench": bench = true
             case "--image": image = args.isEmpty ? nil : args.removeFirst()
-            case "--dump": dumpDir = URL(fileURLWithPath: args.isEmpty ? "/tmp/traceon-dump" : args.removeFirst())
+            case "--dump": dumpDir = URL(fileURLWithPath: args.isEmpty ? "/tmp/pic2svg-dump" : args.removeFirst())
             case "--int8": precision = .int8
     case "--int4e": precision = .int4experts
             case "--cache-mib": cacheMiB = Int(args.isEmpty ? "0" : args.removeFirst())
@@ -36,14 +36,14 @@ struct TraceOnCheck {
             }
         }
         if bench {
-            guard let image else { throw TraceOnError.invalidOutput("bench 需要 --image") }
+            guard let image else { throw Pic2SVGError.invalidOutput("bench 需要 --image") }
             try Bench.run(modelDir: modelDir, image: URL(fileURLWithPath: image), precision: precision,
                            cacheMiB: cacheMiB, steps: steps)
             return
         }
 
         // 1. Tokenizer
-        let tok = try TraceOnTokenizer(modelDir: modelDir)
+        let tok = try Pic2SVGTokenizer(modelDir: modelDir)
         let ids = tok.promptIds()
         let expect = 1 + SVGModelConfig.visionTokens + SVGModelConfig.expectedSuffix.count
         precondition(ids.count == expect, "prompt length \(ids.count) != \(expect)")
@@ -69,7 +69,7 @@ struct TraceOnCheck {
             ("sam_model.pos_embed", [1, 64, 64, 768]),
         ]
         for (key, shape) in checks {
-            guard let w = converted[key] else { throw TraceOnError.badCheckpoint("缺 \(key)") }
+            guard let w = converted[key] else { throw Pic2SVGError.badCheckpoint("缺 \(key)") }
             precondition(w.shape == shape, "\(key) shape \(w.shape) != \(shape)")
         }
         print("✓ remap: \(converted.count) tensors, \(checks.count) shape checks")

@@ -66,7 +66,7 @@ struct UpdateSheet: View {
             .padding(.vertical, 12)
 
         case .upToDate:
-            Text(L10n.s("当前 TraceOn (v\(updater.currentVersion)) 已是最新发布版本。", "TraceOn (v\(updater.currentVersion)) is the latest available version."))
+            Text(L10n.s("当前 Pic2SVG (v\(updater.currentVersion)) 已是最新发布版本。", "Pic2SVG (v\(updater.currentVersion)) is the latest available version."))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .padding(.vertical, 6)

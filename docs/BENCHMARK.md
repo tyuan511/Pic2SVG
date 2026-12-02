@@ -10,8 +10,8 @@
 | 官方 PyTorch 代码 · CPU · BF16 † | 270 s | 25 s | 19.5 tok/s | 309 s | — |
 | 参考 Python MLX · BF16 | 5.5 s | 1.6 s | 54.9 tok/s | 14.7 s | 7.3 GiB |
 | 参考 Python MLX · INT8 + pipeline | 5.6 s | 1.4 s | 92–104 tok/s | 11.5 s | 4.6 GiB |
-| **TraceOnKit（Swift）· BF16** | 5.2–5.8 s | 1.6 s | 46–60 tok/s | 13–15 s | 8.2 GB 进程峰值 |
-| **TraceOnKit（Swift）· INT8** | 5.0–5.2 s | 1.7 s | 95–102 tok/s | ~11 s | 5–6 GB 进程峰值 |
+| **Pic2SVGKit（Swift）· BF16** | 5.2–5.8 s | 1.6 s | 46–60 tok/s | 13–15 s | 8.2 GB 进程峰值 |
+| **Pic2SVGKit（Swift）· INT8** | 5.0–5.2 s | 1.7 s | 95–102 tok/s | ~11 s | 5–6 GB 进程峰值 |
 
 † `examples/testdata.png`（257 token）。"参考 Python MLX" = cjyhjy/unlimited-svg-apple-silicon，
 "官方 PyTorch 代码" 通过该仓库的 `--device mps/cpu` 路径运行百度发布的建模脚本。
@@ -29,8 +29,8 @@ BF16 解码速度在 46–60 tok/s 间波动，属 M2 在持续 GPU 负载下的
 ## 复现
 
 ```sh
-# TraceOnKit
-.build/release/svgtrace examples/chart.png --model DL --out out --no-stream [--int8]
+# Pic2SVGKit
+.build/release/pic2svg examples/chart.png --model DL --out out --no-stream [--int8]
 # 参考 MLX
 python -m unlimited_svg.run examples/chart.png --model DL --device mlx --precision {bf16,int8} --out out --cache-mib 512 [--pipeline]
 # 官方 PyTorch

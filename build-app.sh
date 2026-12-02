@@ -1,9 +1,9 @@
 #!/bin/sh
-# Builds the release app and assembles TraceOn.app (MLX is statically linked,
+# Builds the release app and assembles Pic2SVG.app (MLX is statically linked,
 # so the bundle is a single binary plus Info.plist and Metal shader bundle).
 # Usage:
-#   ./build-app.sh                  # Build dist/TraceOn.app
-#   ./build-app.sh --dmg [tag]      # Build dist/TraceOn.app and dist/TraceOn[-tag]-arm64.dmg
+#   ./build-app.sh                  # Build dist/Pic2SVG.app
+#   ./build-app.sh --dmg [tag]      # Build dist/Pic2SVG.app and dist/Pic2SVG[-tag]-arm64.dmg
 # Optional env:
 #   SIGN_IDENTITY="Developer ID Application: ..."  # Sign with hardened runtime + timestamp
 set -eu
@@ -28,7 +28,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-swift build --build-system swiftbuild -c release --product TraceOnApp
+swift build --build-system swiftbuild -c release --product Pic2SVGApp
 BIN_DIR="$(swift build --build-system swiftbuild -c release --show-bin-path)"
 
 METAL_BUNDLE="$BIN_DIR/mlx-swift_Cmlx.bundle"
@@ -40,11 +40,11 @@ if [ -z "$METAL_BUNDLE" ] || [ ! -d "$METAL_BUNDLE" ]; then
     exit 1
 fi
 
-APP=dist/TraceOn.app
+APP=dist/Pic2SVG.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN_DIR/TraceOnApp" "$APP/Contents/MacOS/TraceOn"
-strip -x "$APP/Contents/MacOS/TraceOn"
+cp "$BIN_DIR/Pic2SVGApp" "$APP/Contents/MacOS/Pic2SVG"
+strip -x "$APP/Contents/MacOS/Pic2SVG"
 cp Resources/Info.plist "$APP/Contents/"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/"
 cp -R "$METAL_BUNDLE" "$APP/Contents/Resources/mlx-swift_Cmlx.bundle"   # Metal shaders
@@ -58,16 +58,16 @@ echo "built $APP"
 
 if [ "$MAKE_DMG" -eq 1 ]; then
     if [ -n "$TAG" ]; then
-        DMG="dist/TraceOn-${TAG}-arm64.dmg"
+        DMG="dist/Pic2SVG-${TAG}-arm64.dmg"
     else
-        DMG="dist/TraceOn-arm64.dmg"
+        DMG="dist/Pic2SVG-arm64.dmg"
     fi
     STAGE="$(mktemp -d)"
     trap 'rm -rf "$STAGE"' EXIT
-    cp -R "$APP" "$STAGE/TraceOn.app"
+    cp -R "$APP" "$STAGE/Pic2SVG.app"
     ln -s /Applications "$STAGE/Applications"
     rm -f "$DMG"
-    hdiutil create -volname "TraceOn" -srcfolder "$STAGE" -ov -format ULFO "$DMG" >/dev/null
+    hdiutil create -volname "Pic2SVG" -srcfolder "$STAGE" -ov -format ULFO "$DMG" >/dev/null
     if [ -n "${SIGN_IDENTITY:-}" ]; then
         codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
     fi

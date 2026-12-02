@@ -1,4 +1,4 @@
-// TraceOnApp — Lightweight macOS Image-to-SVG converter powered by
+// Pic2SVGApp — Lightweight macOS Image-to-SVG converter powered by
 // baidu/Unlimited-SVG on a pure Swift + MLX kernel.
 
 import AppKit
@@ -6,13 +6,28 @@ import Combine
 import SwiftUI
 
 @main
-struct TraceOnApp: App {
+struct Pic2SVGApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var model = ConverterViewModel()
+    @StateObject private var model: ConverterViewModel
     @ObservedObject private var l10n = L10n.shared
 
+    init() {
+        Self.migrateLegacyAppSupportIfNeeded()
+        _model = StateObject(wrappedValue: ConverterViewModel())
+    }
+
+    private static func migrateLegacyAppSupportIfNeeded() {
+        let fm = FileManager.default
+        guard let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        let legacyDir = support.appendingPathComponent("TraceOn", isDirectory: true)
+        let currentDir = support.appendingPathComponent("Pic2SVG", isDirectory: true)
+        if fm.fileExists(atPath: legacyDir.path), !fm.fileExists(atPath: currentDir.path) {
+            try? fm.moveItem(at: legacyDir, to: currentDir)
+        }
+    }
+
     var body: some Scene {
-        WindowGroup("TraceOn") {
+        WindowGroup("Pic2SVG") {
             ContentView()
                 .environmentObject(model)
                 .frame(minWidth: 780, minHeight: 540)
@@ -80,8 +95,8 @@ struct TraceOnApp: App {
                 }
             }
             CommandGroup(replacing: .help) {
-                Button(L10n.s("TraceOn GitHub 仓库 (去点 Star ★)", "TraceOn on GitHub (Star ★)")) {
-                    NSWorkspace.shared.open(URL(string: "https://github.com/tyuan511/traceon")!)
+                Button(L10n.s("Pic2SVG GitHub 仓库 (去点 Star ★)", "Pic2SVG on GitHub (Star ★)")) {
+                    NSWorkspace.shared.open(URL(string: "https://github.com/tyuan511/Pic2SVG")!)
                 }
             }
         }
@@ -121,7 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ("切换图层列表", "Toggle Layers"),
             ("语言 / Language", "Language / 语言"),
             ("跟随系统", "Follow System"),
-            ("TraceOn GitHub 仓库 (去点 Star ★)", "TraceOn on GitHub (Star ★)"),
+            ("Pic2SVG GitHub 仓库 (去点 Star ★)", "Pic2SVG on GitHub (Star ★)"),
         ]
         var dict: [String: (zh: String, en: String)] = [:]
         dict.reserveCapacity(pairs.count * 2)

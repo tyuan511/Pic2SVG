@@ -1,15 +1,15 @@
-// TraceOnCLI — command-line verification harness for the pure-Swift MLX kernel.
+// Pic2SVGCLI — command-line verification harness for the pure-Swift MLX kernel.
 //
-//   svgtrace /path/to/image.png --model <dir> [--out <dir>] [--max-tokens N] [--no-stream]
+//   pic2svg /path/to/image.png --model <dir> [--out <dir>] [--max-tokens N] [--no-stream]
 
 import Foundation
 import MLX
-import TraceOnKit
+import Pic2SVGKit
 
 var stderr = FileHandle.standardError
 
 func log(_ msg: String) {
-    stderr.write(Data("[svgtrace] \(msg)\n".utf8))
+    stderr.write(Data("[pic2svg] \(msg)\n".utf8))
 }
 
 func fail(_ msg: String) -> Never {
@@ -48,7 +48,7 @@ while let arg = args.first {
     }
 }
 guard !images.isEmpty else {
-    fail("用法: svgtrace <image...> --model <checkpoint-dir> [--out dir] [--max-tokens N] [--temperature T] [--top-p P] [--int8] [--no-stream]")
+    fail("用法: pic2svg <image...> --model <checkpoint-dir> [--out dir] [--max-tokens N] [--temperature T] [--top-p P] [--int8] [--no-stream]")
 }
 try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
@@ -59,7 +59,7 @@ let t0 = Date()
 let model = try UnlimitedSVGModel.load(modelDir: modelDir, precision: precision) { msg in
     log(msg)
 }
-let tokenizer = try TraceOnTokenizer(modelDir: modelDir)
+let tokenizer = try Pic2SVGTokenizer(modelDir: modelDir)
 log(String(format: "模型加载完成 %.1fs", Date().timeIntervalSince(t0)))
 
 let generator = SVGGenerator(model: model, tokenizer: tokenizer)
