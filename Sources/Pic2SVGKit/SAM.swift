@@ -180,7 +180,7 @@ public final class SAMAttention {
     }
 
     /// x: (B, H, W, C) — full grid (global blocks) or windowed batch. Returns same shape.
-    func callAsFunction(_ x: MLXArray) -> MLXArray {
+    func callAsFunction(_ x: MLXArray, applyProj: Bool = true) -> MLXArray {
         let B = x.dim(0), H = x.dim(1), W = x.dim(2), L = H * W
 
         let qkv = self.qkv(x)
@@ -218,9 +218,10 @@ public final class SAMAttention {
             joined = MLXFast.scaledDotProductAttention(
                 queries: q, keys: k, values: v, scale: scale, mask: bias)
         } else {
-            // Chunked SDPA over query blocks with 2-deep asyncEval pipelining so
-            // GPU stays busy while bounding peak bias memory to at most 2 chunks.
+            // Chunked SDPA over query blocks; 1-deep eval keeps live bias (384 MiB)
+            // within the 512 MiB MLX allocator cache so the buffer is reused without thrashing.
             var outs: [MLXArray] = []
+            outs.reserveCapacity((L + chunk - 1) / chunk)
             var start = 0
             let loopStart = perfSink != nil ? CFAbsoluteTimeGetCurrent() : 0
             while start < L {
@@ -248,6 +249,7 @@ public final class SAMAttention {
             .transposed(0, 2, 3, 1, 4)
             .reshaped(B, H, W, -1)
         perfSink?("att.reshape", out)
+        if !applyProj { return out }
         let projected = proj(out)
         perfSink?("att.proj", projected)
         return projected
@@ -281,8 +283,10 @@ final class SAMBlock {
         if windowSize > 0 {
             let (windows, padHW) = windowPartition(a, windowSize: windowSize)
             perfSink?("blk.partition", windows)
-            let w = attn(windows)
-            attended = windowUnpartition(w, windowSize: windowSize, padHW: padHW, hw: (x.dim(1), x.dim(2)))
+            let w = attn(windows, applyProj: false)
+            let unpartitioned = windowUnpartition(w, windowSize: windowSize, padHW: padHW, hw: (x.dim(1), x.dim(2)))
+            attended = attn.proj(unpartitioned)
+            perfSink?("att.proj", attended)
         } else {
             attended = attn(a)
         }

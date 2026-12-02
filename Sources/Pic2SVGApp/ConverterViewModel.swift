@@ -478,7 +478,8 @@ final class ConverterViewModel: ObservableObject {
                     case .delta(let text, let n, let tps):
                         bufferedRaw += text
                         let now = Date()
-                        if now.timeIntervalSince(self.lastPreviewAt) > 0.1 {
+                        let interval: TimeInterval = n < 500 ? 0.10 : (n < 2000 ? 0.25 : 0.50)
+                        if now.timeIntervalSince(self.lastPreviewAt) > interval {
                             self.lastPreviewAt = now
                             self.rawText = bufferedRaw
                             self.tokens = n

@@ -14,7 +14,7 @@ public final class KVCache {
     public private(set) var offset = 0
     private let step: Int
 
-    public init(step: Int = 256) {
+    public init(step: Int = 1024) {
         self.step = step
     }
 
@@ -23,7 +23,8 @@ public final class KVCache {
         let numNew = newK.dim(2)
         if keys == nil || (prev + numNew) > keys!.dim(2) {
             let b = newK.dim(0), heads = newK.dim(1), hd = newK.dim(3)
-            let nSteps = (step + numNew - 1) / step
+            let needed = keys == nil ? max(2048, numNew + step) : numNew
+            let nSteps = (step + needed - 1) / step
             let alloc = nSteps * step
             let nk = MLX.zeros([b, heads, alloc, hd], dtype: newK.dtype)
             let nv = MLX.zeros([b, heads, alloc, hd], dtype: newV.dtype)
@@ -41,6 +42,12 @@ public final class KVCache {
         keys![.ellipsis, prev..<offset, 0...] = newK
         values![.ellipsis, prev..<offset, 0...] = newV
         return (keys![.ellipsis, 0..<offset, 0...], values![.ellipsis, 0..<offset, 0...])
+    }
+
+    /// Rewind the logical write cursor without reallocating backing buffers.
+    public func rollback(to newOffset: Int) {
+        precondition(newOffset >= 0 && newOffset <= offset)
+        offset = newOffset
     }
 
     public func reset() {
@@ -68,12 +75,17 @@ private let compiledSwiGLU: ([MLXArray]) -> [MLXArray] = MLX.compile(shapeless: 
     return [g * sigmoid(g) * u]
 }
 
+private let compiledMoECombine: ([MLXArray]) -> [MLXArray] = MLX.compile(shapeless: true) { args in
+    let expertOut = args[0], wt = args[1], sharedFlat = args[2]
+    let summed = MLX.sum(expertOut.asType(.float32) * wt, axis: 1)
+        .asType(sharedFlat.dtype)
+    return [summed + sharedFlat]
+}
+
 // MARK: - Attention
 
 final class DeepseekAttention {
-    let qProj: QLinear
-    let kProj: QLinear
-    let vProj: QLinear
+    let qkvProj: QLinear
     let oProj: QLinear
     let scale: Float
 
@@ -81,9 +93,7 @@ final class DeepseekAttention {
         func lin(_ key: String) -> QLinear {
             QLinear(bag: bag, key: "\(prefix).\(key).weight", quantize: bag.quantizeLanguage)
         }
-        qProj = lin("q_proj")
-        kProj = lin("k_proj")
-        vProj = lin("v_proj")
+        qkvProj = QLinear.fused([lin("q_proj"), lin("k_proj"), lin("v_proj")])
         oProj = lin("o_proj")
         scale = pow(Float(SVGModelConfig.headDim), -0.5)
     }
@@ -91,9 +101,11 @@ final class DeepseekAttention {
     /// x: (B, L, D)
     func callAsFunction(_ x: MLXArray, maskMode: MLXFast.ScaledDotProductAttentionMaskMode = .none, cache: KVCache? = nil) -> MLXArray {
         let b = x.dim(0), l = x.dim(1)
-        var q = qProj(x).reshaped(b, l, SVGModelConfig.numAttentionHeads, SVGModelConfig.headDim).transposed(0, 2, 1, 3)
-        var k = kProj(x).reshaped(b, l, SVGModelConfig.numKeyValueHeads, SVGModelConfig.headDim).transposed(0, 2, 1, 3)
-        var v = vProj(x).reshaped(b, l, SVGModelConfig.numKeyValueHeads, SVGModelConfig.headDim).transposed(0, 2, 1, 3)
+        let qkv = qkvProj(x)
+        let parts = MLX.split(qkv, parts: 3, axis: -1)
+        var q = parts[0].reshaped(b, l, SVGModelConfig.numAttentionHeads, SVGModelConfig.headDim).transposed(0, 2, 1, 3)
+        var k = parts[1].reshaped(b, l, SVGModelConfig.numKeyValueHeads, SVGModelConfig.headDim).transposed(0, 2, 1, 3)
+        var v = parts[2].reshaped(b, l, SVGModelConfig.numKeyValueHeads, SVGModelConfig.headDim).transposed(0, 2, 1, 3)
 
         let off = cache?.offset ?? 0
         q = applyRoPE(q, dims: SVGModelConfig.headDim, base: SVGModelConfig.ropeTheta, offset: off)
@@ -112,14 +124,16 @@ final class DeepseekAttention {
 // MARK: - MLPs
 
 final class DeepseekMLP {
-    let gateProj: QLinear
-    let upProj: QLinear
+    let gateUpProj: QLinear
     let downProj: QLinear
+    let intermediate: Int
 
     init(bag: WeightBag, prefix: String, hidden: Int, intermediate: Int) {
         let q = bag.quantizeLanguage
-        gateProj = QLinear(bag: bag, key: "\(prefix).gate_proj.weight", quantize: q)
-        upProj = QLinear(bag: bag, key: "\(prefix).up_proj.weight", quantize: q)
+        self.intermediate = intermediate
+        let gate = QLinear(bag: bag, key: "\(prefix).gate_proj.weight", quantize: q)
+        let up = QLinear(bag: bag, key: "\(prefix).up_proj.weight", quantize: q)
+        gateUpProj = QLinear.fused([gate, up])
         downProj = QLinear(bag: bag, key: "\(prefix).down_proj.weight", quantize: q)
     }
 
@@ -130,8 +144,9 @@ final class DeepseekMLP {
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
-        let g = gateProj(x), u = upProj(x)
-        let h = compiledSwiGLU([g, u])[0]
+        let gu = gateUpProj(x)
+        let parts = MLX.split(gu, parts: 2, axis: -1)
+        let h = compiledSwiGLU([parts[0], parts[1]])[0]
         return downProj(h)
     }
 }
@@ -162,6 +177,28 @@ final class SwitchLinear {
         }
     }
 
+    private init(weight: MLXArray, scales: MLXArray?, biases: MLXArray?, bits: Int) {
+        self.weight = weight
+        self.scales = scales
+        self.biases = biases
+        self.bits = bits
+    }
+
+    static func fused(_ a: SwitchLinear, _ b: SwitchLinear) -> SwitchLinear {
+        precondition(a.bits == b.bits)
+        let w = MLX.concatenated([a.weight, b.weight], axis: 1)
+        let s = (a.scales != nil && b.scales != nil) ? MLX.concatenated([a.scales!, b.scales!], axis: 1) : nil
+        let bi = (a.biases != nil && b.biases != nil) ? MLX.concatenated([a.biases!, b.biases!], axis: 1) : nil
+        return SwitchLinear(weight: w, scales: s, biases: bi, bits: a.bits)
+    }
+
+    func sliceOutputs(_ range: Range<Int>) -> SwitchLinear {
+        SwitchLinear(weight: weight[0..., range, 0...],
+                     scales: scales.map { $0[0..., range, 0...] },
+                     biases: biases.map { $0[0..., range, 0...] },
+                     bits: bits)
+    }
+
     var isQuantized: Bool { scales != nil }
 
     /// Explicit gather: `lhs` indexes x's flattened batch dims, `rhs` picks experts.
@@ -180,16 +217,18 @@ final class SwitchLinear {
 }
 
 final class SwitchGLU {
-    let gateProj: SwitchLinear
-    let upProj: SwitchLinear
+    let gateUpProj: SwitchLinear
     let downProj: SwitchLinear
+    let intermediate: Int
     private static let decodeLhs = MLX.zeros([1, SVGModelConfig.numExpertsPerTok], dtype: .uint32)
     private static let decodeLhsDown = MLX.arange(0, SVGModelConfig.numExpertsPerTok, dtype: .uint32)
         .reshaped(1, SVGModelConfig.numExpertsPerTok)
 
     init(bag: WeightBag, prefix: String) {
-        gateProj = SwitchLinear(bag: bag, key: "\(prefix).switch_mlp.gate_proj")
-        upProj = SwitchLinear(bag: bag, key: "\(prefix).switch_mlp.up_proj")
+        let gate = SwitchLinear(bag: bag, key: "\(prefix).switch_mlp.gate_proj")
+        let up = SwitchLinear(bag: bag, key: "\(prefix).switch_mlp.up_proj")
+        intermediate = gate.weight.dim(1)
+        gateUpProj = SwitchLinear.fused(gate, up)
         downProj = SwitchLinear(bag: bag, key: "\(prefix).switch_mlp.down_proj")
     }
 
@@ -217,9 +256,9 @@ final class SwitchGLU {
             xa = MLX.take(x, rows, axis: 0).expandedDimensions(axis: 1)   // (N*K, 1, D)
             lhs = MLX.arange(0, n * k, dtype: .uint32).reshaped(n * k, 1)
         }
-        let g = gateProj.raw(xa, rhs: idx2, lhs: lhs, sorted: useSorted)
-        let u = upProj.raw(xa, rhs: idx2, lhs: lhs, sorted: useSorted)
-        let hidden = compiledSwiGLU([g, u])[0]
+        let gu = gateUpProj.raw(xa, rhs: idx2, lhs: lhs, sorted: useSorted)
+        let parts = MLX.split(gu, parts: 2, axis: -1)
+        let hidden = compiledSwiGLU([parts[0], parts[1]])[0]
         let rhsDown = useSorted ? idx2 : indices
         let lhsDown: MLXArray
         if useSorted {
@@ -283,12 +322,8 @@ final class DeepseekMoE {
         let (idx, wt) = gate(flat)
 
         let expertOut = switchMLP(flat, indices: idx)                    // (N, K, D)
-        let summed = MLX.sum(expertOut.asType(.float32) * wt[0..., 0..., .newAxis],
-                             axis: 1)
-            .asType(x.dtype)
-            .reshaped(b, l, d)
-        let shared = sharedExperts(x)
-        return summed + shared
+        let sharedFlat = sharedExperts(flat)                             // (N, D)
+        return compiledMoECombine([expertOut, wt[0..., 0..., .newAxis], sharedFlat])[0].reshaped(b, l, d)
     }
 }
 

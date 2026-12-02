@@ -50,7 +50,9 @@ public final class UnlimitedSVGModel {
         sam = SAMEncoder(bag: bag)
         clip = DeepCLIPModel(bag: bag)
         projector = Linear(weight: bag.get("projector.weight"), bias: bag.get("projector.bias"))
-        lmHead = QLinear(bag: bag, key: "lm_head.weight", quantize: bag.quantizeLanguage)
+        let defaultLMHeadBits = bag.expertBits == 4 ? 6 : 8
+        let lmHeadBits = ProcessInfo.processInfo.environment["LM_HEAD_BITS"].flatMap { Int($0) } ?? defaultLMHeadBits
+        lmHead = QLinear(bag: bag, key: "lm_head.weight", quantize: bag.quantizeLanguage, targetBits: lmHeadBits)
         imageNewline = bag.get("image_newline")
         viewSeparator = bag.get("view_seperator")
         self.dtype = dtype
@@ -293,7 +295,7 @@ public final class UnlimitedSVGModel {
             }
         }
 
-        guard let expertBits = quantizedExpertBits else {
+        guard quantizedExpertBits != nil else {
             return converted
         }
 
@@ -311,13 +313,18 @@ public final class UnlimitedSVGModel {
             }
         }
         for key in quantizedModules {
-            let bits = key.contains(".switch_mlp.") ? expertBits : 8
             guard let weight = converted[key + ".weight"], weight.dtype == .uint32,
                   let scales = converted[key + ".scales"],
                   let biases = converted[key + ".biases"],
                   !scales.shape.isEmpty, scales.shape == biases.shape,
-                  weight.shape == Array(scales.shape.dropLast()) + [scales.dim(-1) * 64 * bits / 32] else {
-                throw Pic2SVGError.badCheckpoint("\(key) 不是预期的 \(bits)-bit、group 64 权重")
+                  let lastScale = scales.shape.last, lastScale > 0 else {
+                throw Pic2SVGError.badCheckpoint("\(key) 缺少有效的 group 64 量化权重")
+            }
+            let inferredBits = (weight.dim(-1) * 32) / (lastScale * 64)
+            let validBits = (inferredBits == 4 || inferredBits == 6 || inferredBits == 8)
+            guard validBits,
+                  weight.shape == Array(scales.shape.dropLast()) + [lastScale * 64 * inferredBits / 32] else {
+                throw Pic2SVGError.badCheckpoint("\(key) 不是有效的 4/6/8-bit、group 64 权重")
             }
         }
         return converted
@@ -342,22 +349,33 @@ public final class UnlimitedSVGModel {
             let p = "language.layers.\(i)"
             out["\(p).input_layernorm.weight"] = l.inputLayerNorm.weight
             out["\(p).post_attention_layernorm.weight"] = l.postAttentionLayerNorm.weight
-            q("\(p).self_attn.q_proj", l.selfAttn.qProj)
-            q("\(p).self_attn.k_proj", l.selfAttn.kProj)
-            q("\(p).self_attn.v_proj", l.selfAttn.vProj)
+            let d = SVGModelConfig.hiddenSize
+            q("\(p).self_attn.q_proj", l.selfAttn.qkvProj.sliceOutputs(0..<d))
+            q("\(p).self_attn.k_proj", l.selfAttn.qkvProj.sliceOutputs(d..<(2 * d)))
+            q("\(p).self_attn.v_proj", l.selfAttn.qkvProj.sliceOutputs((2 * d)..<(3 * d)))
             q("\(p).self_attn.o_proj", l.selfAttn.oProj)
             if let m = l.mlp {
-                q("\(p).mlp.gate_proj", m.gateProj); q("\(p).mlp.up_proj", m.upProj); q("\(p).mlp.down_proj", m.downProj)
+                let inter = m.intermediate
+                q("\(p).mlp.gate_proj", m.gateUpProj.sliceOutputs(0..<inter))
+                q("\(p).mlp.up_proj", m.gateUpProj.sliceOutputs(inter..<(2 * inter)))
+                q("\(p).mlp.down_proj", m.downProj)
             }
             if let moe = l.moe {
                 out["\(p).mlp.gate.weight"] = moe.gate.weight
-                for (n, sl) in [("gate_proj", moe.switchMLP.gateProj), ("up_proj", moe.switchMLP.upProj), ("down_proj", moe.switchMLP.downProj)] {
+                let sInter = moe.switchMLP.intermediate
+                let switchEntries: [(String, SwitchLinear)] = [
+                    ("gate_proj", moe.switchMLP.gateUpProj.sliceOutputs(0..<sInter)),
+                    ("up_proj", moe.switchMLP.gateUpProj.sliceOutputs(sInter..<(2 * sInter))),
+                    ("down_proj", moe.switchMLP.downProj),
+                ]
+                for (n, sl) in switchEntries {
                     out["\(p).mlp.switch_mlp.\(n).weight"] = sl.weight
                     out["\(p).mlp.switch_mlp.\(n).scales"] = sl.scales
                     out["\(p).mlp.switch_mlp.\(n).biases"] = sl.biases
                 }
-                q("\(p).mlp.shared_experts.gate_proj", moe.sharedExperts.gateProj)
-                q("\(p).mlp.shared_experts.up_proj", moe.sharedExperts.upProj)
+                let shInter = moe.sharedExperts.intermediate
+                q("\(p).mlp.shared_experts.gate_proj", moe.sharedExperts.gateUpProj.sliceOutputs(0..<shInter))
+                q("\(p).mlp.shared_experts.up_proj", moe.sharedExperts.gateUpProj.sliceOutputs(shInter..<(2 * shInter)))
                 q("\(p).mlp.shared_experts.down_proj", moe.sharedExperts.downProj)
             }
         }
@@ -434,7 +452,12 @@ public final class UnlimitedSVGModel {
         var arrays: [MLXArray] = []
         arrays.append(imageNewline)
         arrays.append(viewSeparator)
-        arrays.append(lmHead.weight)
+        func appendQ(_ l: QLinear) {
+            arrays.append(l.weight)
+            if let sc = l.scales { arrays.append(sc) }
+            if let bi = l.biases { arrays.append(bi) }
+        }
+        appendQ(lmHead)
         arrays.append(projector.weight)
         if let b = projector.bias { arrays.append(b) }
         arrays.append(language.embed.weight)
@@ -443,23 +466,21 @@ public final class UnlimitedSVGModel {
         for l in language.layers {
             arrays.append(l.inputLayerNorm.weight)
             arrays.append(l.postAttentionLayerNorm.weight)
-            arrays.append(l.selfAttn.qProj.weight)
-            arrays.append(l.selfAttn.kProj.weight)
-            arrays.append(l.selfAttn.vProj.weight)
-            arrays.append(l.selfAttn.oProj.weight)
+            appendQ(l.selfAttn.qkvProj)
+            appendQ(l.selfAttn.oProj)
             if let m = l.mlp {
-                arrays.append(contentsOf: [m.gateProj.weight, m.upProj.weight, m.downProj.weight])
+                appendQ(m.gateUpProj)
+                appendQ(m.downProj)
             }
             if let moe = l.moe {
                 arrays.append(moe.gate.weightT)
-                for sl in [moe.switchMLP.gateProj, moe.switchMLP.upProj, moe.switchMLP.downProj] {
+                for sl in [moe.switchMLP.gateUpProj, moe.switchMLP.downProj] {
                     arrays.append(sl.weight)
                     if let sc = sl.scales { arrays.append(sc) }
                     if let b = sl.biases { arrays.append(b) }
                 }
-                arrays.append(contentsOf: [moe.sharedExperts.gateProj.weight,
-                                           moe.sharedExperts.upProj.weight,
-                                           moe.sharedExperts.downProj.weight])
+                appendQ(moe.sharedExperts.gateUpProj)
+                appendQ(moe.sharedExperts.downProj)
             }
         }
         return arrays

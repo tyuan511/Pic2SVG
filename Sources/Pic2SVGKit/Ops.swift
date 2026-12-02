@@ -67,30 +67,95 @@ struct QLinear {
     let scales: MLXArray?
     let biases: MLXArray?
     let bias: MLXArray?
-    let groupSize = 64
-    let bits = 8
+    let groupSize: Int
+    let bits: Int
 
     /// Dense (BF16) layer.
     init(weight: MLXArray, bias: MLXArray?) {
         dense = Linear(weight: weight, bias: bias)
         wq = nil; scales = nil; biases = nil
         self.bias = nil
+        groupSize = 64
+        bits = 16
     }
 
-    /// Reads `key.weight` (+ bias) from the bag; quantizes when the bag says so.
+    private init(dense: Linear?, wq: MLXArray?, scales: MLXArray?, biases: MLXArray?, bias: MLXArray?,
+                 groupSize: Int = 64, bits: Int = 8) {
+        self.dense = dense
+        self.wq = wq
+        self.scales = scales
+        self.biases = biases
+        self.bias = bias
+        self.groupSize = groupSize
+        self.bits = bits
+    }
+
+    /// Concatenate multiple QLinear layers along the output dimension (axis 0).
+    /// Group-64 affine quantization groups along the input axis, so concatenating
+    /// weights, scales, and biases along axis 0 is mathematically exact.
+    static func fused(_ layers: [QLinear]) -> QLinear {
+        precondition(!layers.isEmpty)
+        if layers[0].dense != nil {
+            let w = MLX.concatenated(layers.map { $0.dense!.weight }, axis: 0)
+            let b: MLXArray? = layers[0].dense!.bias != nil
+                ? MLX.concatenated(layers.map { $0.dense!.bias! }, axis: 0)
+                : nil
+            return QLinear(weight: w, bias: b)
+        }
+        let gs = layers[0].groupSize
+        let bt = layers[0].bits
+        precondition(layers.allSatisfy { $0.groupSize == gs && $0.bits == bt })
+        let wq = MLX.concatenated(layers.map { $0.wq! }, axis: 0)
+        let sc = MLX.concatenated(layers.map { $0.scales! }, axis: 0)
+        let bi = MLX.concatenated(layers.map { $0.biases! }, axis: 0)
+        let b: MLXArray? = layers[0].bias != nil
+            ? MLX.concatenated(layers.map { $0.bias! }, axis: 0)
+            : nil
+        return QLinear(dense: nil, wq: wq, scales: sc, biases: bi, bias: b, groupSize: gs, bits: bt)
+    }
+
+    /// Slice a range of output rows from a fused QLinear (used when exporting cache).
+    func sliceOutputs(_ range: Range<Int>) -> QLinear {
+        if let dense {
+            return QLinear(weight: dense.weight[range, 0...], bias: dense.bias.map { $0[range] })
+        }
+        return QLinear(dense: nil,
+                       wq: wq![range, 0...],
+                       scales: scales![range, 0...],
+                       biases: biases.map { $0[range, 0...] },
+                       bias: bias.map { $0[range] },
+                       groupSize: groupSize,
+                       bits: bits)
+    }
+
     /// Reads `base.weight` (+ `.bias`) from the bag; quantizes when the bag says so,
-    /// unless the bag already holds a quantized tensor (`base.scales` present: INT8 cache).
-    init(bag: WeightBag, key: String, quantize: Bool) {
+    /// unless the bag already holds a quantized tensor (`base.scales` present).
+    /// When `targetBits` is provided and lower than a pre-quantized tensor's bit width,
+    /// dequantizes and re-quantizes once at load time.
+    init(bag: WeightBag, key: String, quantize: Bool, targetBits: Int = 8) {
         let base = key.hasSuffix(".weight") ? String(key.dropLast(7)) : key
         let w = bag.get(base + ".weight")
         let b = bag.optional(base + ".bias")
+        let gs = 64
         if let sc = bag.optional(base + ".scales") {
-            dense = nil; wq = w; scales = sc; biases = bag.optional(base + ".biases") ?? MLXArray(0); bias = b
+            let bi = bag.optional(base + ".biases") ?? MLXArray(0)
+            let inferredBits = (w.dim(-1) * 32) / (sc.dim(-1) * gs)
+            if quantize && targetBits < inferredBits {
+                let deq = MLX.dequantized(w, scales: sc, biases: bi, groupSize: gs, bits: inferredBits, mode: .affine)
+                let (q, newSc, newBi) = MLX.quantized(deq, groupSize: gs, bits: targetBits, mode: .affine)
+                dense = nil; wq = q; scales = newSc; biases = newBi ?? MLXArray(0); bias = b
+                groupSize = gs; bits = targetBits
+            } else {
+                dense = nil; wq = w; scales = sc; biases = bi; bias = b
+                groupSize = gs; bits = inferredBits
+            }
         } else if quantize {
-            let (q, sc, bi) = MLX.quantized(w, groupSize: groupSize, bits: bits, mode: .affine)
+            let (q, sc, bi) = MLX.quantized(w, groupSize: gs, bits: targetBits, mode: .affine)
             dense = nil; wq = q; scales = sc; biases = bi ?? MLXArray(0); bias = b
+            groupSize = gs; bits = targetBits
         } else {
             dense = Linear(weight: w, bias: b); wq = nil; scales = nil; biases = nil; self.bias = nil
+            groupSize = gs; bits = 16
         }
     }
 

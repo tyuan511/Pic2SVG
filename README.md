@@ -138,6 +138,7 @@ Measured back-to-back on **Apple M2 (16 GB)** using `examples/chart.png` (417 to
 | Reference Python MLX · INT8 | — | 5.6 s | 1.4 s | 92–104 tok/s | 11.5 s | 4.6 GiB |
 | **Pic2SVGKit (Swift) · BF16** | 2.5–5.0 s | 5.2–5.8 s | 1.6 s | 46–60 tok/s | 13–15 s | ~8.2 GB |
 | **Pic2SVGKit (Swift) · INT8** | **1.9 s** (cached) | 5.0–5.2 s | 1.7 s | **95–102 tok/s** | **~11 s** | **~5–6 GB** |
+| **Pic2SVGKit (Swift) · INT4 Experts** | **1.2–1.4 s** | **4.7–5.3 s** | 1.8–2.1 s | **106–118 tok/s** | **10.6–11.7 s** | **~3–4 GB** |
 
 - **vs. Official PyTorch on Mac**: 2.6× faster vision encoding, 5× faster prefill, and 2× faster decoding over MPS (~30× end-to-end over CPU).
 - **INT8 Quantization**: ~2× decode throughput (`95–102 tok/s`) and lower peak memory (`~5–6 GB` vs. `~8.2 GB` in BF16), making 16 GB Macs comfortable. First-run on-disk INT8 cache creation takes ~10 s (~3.7 GB).

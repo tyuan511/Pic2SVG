@@ -260,26 +260,34 @@ final class UpdateManager: ObservableObject {
         }
 
         do {
-            let result = try await Task.detached(priority: .userInitiated) { () -> (stagedDir: URL, stagedApp: URL) in
-                let mountDir = FileManager.default.temporaryDirectory
+            try await Task.detached(priority: .userInitiated) {
+                let fm = FileManager.default
+                let mountDir = fm.temporaryDirectory
                     .appendingPathComponent("pic2svg-mount-\(UUID().uuidString)")
-                let stagedDir = FileManager.default.temporaryDirectory
+                let stagedDir = fm.temporaryDirectory
                     .appendingPathComponent("pic2svg-stage-\(UUID().uuidString)")
-                try FileManager.default.createDirectory(at: mountDir, withIntermediateDirectories: true)
-                try FileManager.default.createDirectory(at: stagedDir, withIntermediateDirectories: true)
+                try fm.createDirectory(at: mountDir, withIntermediateDirectories: true)
+                try fm.createDirectory(at: stagedDir, withIntermediateDirectories: true)
 
                 defer {
                     let detach = Process()
                     detach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
                     detach.arguments = ["detach", mountDir.path, "-quiet", "-force"]
+                    detach.standardInput = FileHandle.nullDevice
+                    detach.standardOutput = FileHandle.nullDevice
+                    detach.standardError = FileHandle.nullDevice
                     try? detach.run()
                     detach.waitUntilExit()
-                    try? FileManager.default.removeItem(at: mountDir)
+                    try? fm.removeItem(at: mountDir)
+                    try? fm.removeItem(at: stagedDir)
                 }
 
                 let attach = Process()
                 attach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-                attach.arguments = ["attach", dmgURL.path, "-nobrowse", "-readonly", "-mountpoint", mountDir.path]
+                attach.arguments = ["attach", dmgURL.path, "-nobrowse", "-readonly", "-quiet", "-mountpoint", mountDir.path]
+                attach.standardInput = FileHandle.nullDevice
+                attach.standardOutput = FileHandle.nullDevice
+                attach.standardError = FileHandle.nullDevice
                 try attach.run()
                 attach.waitUntilExit()
                 guard attach.terminationStatus == 0 else {
@@ -288,7 +296,7 @@ final class UpdateManager: ObservableObject {
                 }
 
                 let sourceApp = mountDir.appendingPathComponent("Pic2SVG.app")
-                guard FileManager.default.fileExists(atPath: sourceApp.path) else {
+                guard fm.fileExists(atPath: sourceApp.path) else {
                     throw NSError(domain: "UpdateManager", code: -1,
                                   userInfo: [NSLocalizedDescriptionKey: L10n.s("镜像中未找到 Pic2SVG.app", "Pic2SVG.app not found in DMG")])
                 }
@@ -297,6 +305,9 @@ final class UpdateManager: ObservableObject {
                 let copy = Process()
                 copy.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
                 copy.arguments = [sourceApp.path, stagedApp.path]
+                copy.standardInput = FileHandle.nullDevice
+                copy.standardOutput = FileHandle.nullDevice
+                copy.standardError = FileHandle.nullDevice
                 try copy.run()
                 copy.waitUntilExit()
                 guard copy.terminationStatus == 0 else {
@@ -304,23 +315,41 @@ final class UpdateManager: ObservableObject {
                                   userInfo: [NSLocalizedDescriptionKey: L10n.s("复制新版本失败", "Failed to copy updated app")])
                 }
 
-                return (stagedDir, stagedApp)
+                // Atomically swap the bundle on disk while the current binary's inode stays mapped
+                // in memory. This avoids spawning a child shell script that LaunchServices kills
+                // when the current app exits, and surfaces any permission errors before quitting.
+                _ = try fm.replaceItemAt(
+                    targetApp,
+                    withItemAt: stagedApp,
+                    backupItemName: nil,
+                    options: []
+                )
             }.value
 
             try? FileManager.default.removeItem(at: dmgURL)
 
-            // Spawn detached updater script that waits for this PID to exit, swaps .app, and relaunches
-            let pid = ProcessInfo.processInfo.processIdentifier
-            let script = """
-            while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
-            rm -rf "$1" && ditto "$2" "$1" && rm -rf "$3" && open "$1"
-            """
-            let launcher = Process()
-            launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
-            launcher.arguments = ["-c", script, "sh", targetApp.path, result.stagedApp.path, result.stagedDir.path]
-            try launcher.run()
+            // Launch the newly installed bundle as an independent LaunchServices instance
+            // before terminating the current process.
+            let config = NSWorkspace.OpenConfiguration()
+            config.createsNewApplicationInstance = true
+            config.activates = true
+            _ = try await NSWorkspace.shared.openApplication(at: targetApp, configuration: config)
 
+            // Dismiss any presented modal sheets first — NSApp.terminate(nil) refuses to quit
+            // while an attached sheet is active, leaving the window dimmed and stuck.
+            showUpdateSheet = false
+            for window in NSApp.windows {
+                if let sheet = window.attachedSheet {
+                    window.endSheet(sheet)
+                }
+            }
+
+            // Give SwiftUI/AppKit a brief moment to close the sheet cleanly, then terminate,
+            // with an unconditional exit(0) fallback so the old instance always exits.
+            try? await Task.sleep(for: .milliseconds(100))
             NSApp.terminate(nil)
+            try? await Task.sleep(for: .milliseconds(300))
+            exit(0)
         } catch {
             state = .failed(error.localizedDescription)
         }

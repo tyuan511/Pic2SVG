@@ -12,6 +12,7 @@
 | 参考 Python MLX · INT8 + pipeline | 5.6 s | 1.4 s | 92–104 tok/s | 11.5 s | 4.6 GiB |
 | **Pic2SVGKit（Swift）· BF16** | 5.2–5.8 s | 1.6 s | 46–60 tok/s | 13–15 s | 8.2 GB 进程峰值 |
 | **Pic2SVGKit（Swift）· INT8** | 5.0–5.2 s | 1.7 s | 95–102 tok/s | ~11 s | 5–6 GB 进程峰值 |
+| **Pic2SVGKit（Swift）· INT4 专家 (`xylolabs-4bit`)** | 4.67–5.27 s | 1.84–2.17 s | **105.6–117.5 tok/s** | **10.55–11.71 s** | ~3–4 GB 进程峰值 |
 
 † `examples/testdata.png`（257 token）。"参考 Python MLX" = cjyhjy/unlimited-svg-apple-silicon，
 "官方 PyTorch 代码" 通过该仓库的 `--device mps/cpu` 路径运行百度发布的建模脚本。

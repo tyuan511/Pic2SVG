@@ -12,15 +12,48 @@ public enum SVGExtract {
         return isValidXML(svg) ? svg : nil
     }
 
-    /// Best-effort partial document for live preview: everything from `<svg`,
-    /// closed with `</svg>` so browsers render the fragment.
+    /// Best-effort partial document for live preview: truncates at the last
+    /// complete tag boundary and closes any still-open ancestor tags so WebKit
+    /// receives well-formed XML instead of a broken mid-attribute fragment.
     public static func partialPreview(from raw: String) -> String? {
         guard let open = raw.range(of: "<svg", options: .regularExpression) else { return nil }
-        var partial = String(raw[open.lowerBound...])
-        if !partial.contains("</svg>") {
-            partial += "</svg>"
+        if let close = raw.range(of: "</svg>", range: open.upperBound..<raw.endIndex) {
+            return String(raw[open.lowerBound..<close.upperBound])
         }
-        return partial
+        let slice = raw[open.lowerBound...]
+        // Wait until the opening <svg ...> tag itself is closed.
+        guard let svgTagEnd = slice.firstIndex(of: ">") else { return nil }
+        // Trim back to the last complete tag boundary '>'.
+        guard let lastClose = slice.lastIndex(of: ">"), lastClose >= svgTagEnd else { return nil }
+        let safePrefix = slice[...lastClose]
+
+        // Track unclosed container tags (skipping self-closing, comments, and processing instructions).
+        var stack: [String] = []
+        var idx = safePrefix.startIndex
+        while idx < safePrefix.endIndex {
+            guard let lt = safePrefix[idx...].firstIndex(of: "<") else { break }
+            guard let gt = safePrefix[lt...].firstIndex(of: ">") else { break }
+            let inner = safePrefix[safePrefix.index(after: lt)..<gt]
+            idx = safePrefix.index(after: gt)
+            if inner.isEmpty || inner.hasPrefix("!") || inner.hasPrefix("?") { continue }
+            if inner.hasPrefix("/") {
+                let name = inner.dropFirst().prefix(while: { !$0.isWhitespace })
+                if let match = stack.lastIndex(where: { $0 == name }) {
+                    stack.removeSubrange(match...)
+                }
+            } else if !inner.hasSuffix("/") {
+                let name = inner.prefix(while: { !$0.isWhitespace && $0 != "/" })
+                if !name.isEmpty {
+                    stack.append(String(name))
+                }
+            }
+        }
+
+        var result = String(safePrefix)
+        for tag in stack.reversed() {
+            result += "</\(tag)>"
+        }
+        return result
     }
 
     static func isValidXML(_ s: String) -> Bool {
