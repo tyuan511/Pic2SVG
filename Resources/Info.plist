@@ -4,7 +4,7 @@
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
     <key>CFBundleExecutable</key><string>Pic2SVG</string>
-    <key>CFBundleIdentifier</key><string>dev.pic2svg.app</string>
+    <key>CFBundleIdentifier</key><string>dev.fastvibe.pic2svg</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>Pic2SVG</string>
     <key>CFBundleDisplayName</key><string>Pic2SVG</string>
