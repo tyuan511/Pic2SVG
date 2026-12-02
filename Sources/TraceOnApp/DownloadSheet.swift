@@ -17,6 +17,7 @@ struct DownloadSheet: View {
 
     init(
         recommended: ModelPackage,
+        currentDirectory: URL? = nil,
         downloader: ModelDownloader,
         onInstalled: @escaping (URL) -> Void,
         onDeleted: ((URL) -> Void)? = nil
@@ -25,7 +26,18 @@ struct DownloadSheet: View {
         self.downloader = downloader
         self.onInstalled = onInstalled
         self.onDeleted = onDeleted
-        _selection = State(initialValue: recommended)
+        _selection = State(initialValue: Self.defaultSelection(recommended: recommended, currentDirectory: currentDirectory))
+    }
+
+    private static func defaultSelection(recommended: ModelPackage, currentDirectory: URL?) -> ModelPackage {
+        if let currentDirectory {
+            let target = currentDirectory.standardizedFileURL
+            if let current = recommended.orderedChoices.first(where: { $0.directory.standardizedFileURL == target }),
+               current.isInstalled {
+                return current
+            }
+        }
+        return recommended.orderedChoices.first(where: \.isInstalled) ?? recommended
     }
 
     var body: some View {

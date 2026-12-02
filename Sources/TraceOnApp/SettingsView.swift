@@ -139,6 +139,7 @@ struct SettingsView: View {
         .sheet(isPresented: $showModelSheet) {
             DownloadSheet(
                 recommended: vm.recommendedModel,
+                currentDirectory: vm.modelDirectory,
                 downloader: vm.downloader,
                 onInstalled: { directory in
                     vm.modelDirectory = directory

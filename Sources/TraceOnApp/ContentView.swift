@@ -62,6 +62,7 @@ struct ContentView: View {
         .sheet(isPresented: $vm.showDownloader) {
             DownloadSheet(
                 recommended: vm.recommendedModel,
+                currentDirectory: vm.modelDirectory,
                 downloader: vm.downloader,
                 onInstalled: { directory in
                     vm.modelDirectory = directory
