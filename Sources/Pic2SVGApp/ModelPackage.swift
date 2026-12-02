@@ -2,7 +2,7 @@ import Foundation
 
 /// The pre-quantized and BF16 MLX packages offered by the app. A pinned revision
 /// lets an interrupted download resume from either host using the same bytes.
-enum ModelPackage: String {
+enum ModelPackage: String, CaseIterable {
     case fourBit = "4bit"
     case eightBit = "8bit"
     case bf16 = "bf16"
@@ -41,6 +41,11 @@ enum ModelPackage: String {
     var directory: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return support.appendingPathComponent("Pic2SVG/models/\(repoID)/\(revision)", isDirectory: true)
+    }
+
+    static func package(for directory: URL) -> Self? {
+        let target = directory.standardizedFileURL
+        return allCases.first { $0.directory.standardizedFileURL == target }
     }
 
     struct File: Sendable {

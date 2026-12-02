@@ -92,8 +92,10 @@ final class ConverterViewModel: ObservableObject {
             ?? (recommendedModel == .fourBit ? .int4experts : .int8)
         if let saved {
             modelDirectory = URL(fileURLWithPath: saved, isDirectory: true)
-        } else if ModelStore.validate(directory: recommended).missing.isEmpty {
-            modelDirectory = recommended
+        } else if let installed = recommendedModel.orderedChoices.first(where: {
+            ModelStore.validate(directory: $0.directory).missing.isEmpty
+        }) {
+            modelDirectory = installed.directory
         } else if ModelStore.validate(directory: legacy).missing.isEmpty {
             modelDirectory = legacy
         } else {
@@ -185,6 +187,18 @@ final class ConverterViewModel: ObservableObject {
     }
 
     // MARK: - Model status
+
+    var selectedModelTitle: String {
+        if let package = ModelPackage.package(for: modelDirectory) {
+            return package == recommendedModel
+                ? L10n.s("\(package.title)（本机推荐）", "\(package.title) (Recommended)")
+                : package.title
+        }
+        if modelDirectory.standardizedFileURL == ModelStore.legacyDirectory.standardizedFileURL {
+            return "baidu/Unlimited-SVG"
+        }
+        return modelDirectory.lastPathComponent
+    }
 
     func refreshModelStatus() {
         let info = ModelStore.validate(directory: modelDirectory)

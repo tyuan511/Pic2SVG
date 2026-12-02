@@ -78,9 +78,9 @@ struct SettingsView: View {
                     .disabled(vm.isBusy)
                 }
 
-                LabeledContent(L10n.s("本机推荐", "Recommended")) {
+                LabeledContent(L10n.s("当前模型", "Selected Model")) {
                     HStack(spacing: 8) {
-                        Text(vm.recommendedModel.title)
+                        Text(vm.selectedModelTitle)
                             .foregroundStyle(.secondary)
                         Button(L10n.s("管理模型…", "Manage…")) {
                             showModelSheet = true
@@ -122,10 +122,8 @@ struct SettingsView: View {
                     HStack(spacing: 8) {
                         Link("tyuan511/Pic2SVG", destination: URL(string: "https://github.com/tyuan511/Pic2SVG")!)
                             .font(.system(size: 12))
-                        Button {
+                        Button("Star") {
                             NSWorkspace.shared.open(URL(string: "https://github.com/tyuan511/Pic2SVG")!)
-                        } label: {
-                            Label(L10n.s("去点 Star", "Star on GitHub"), systemImage: "star.fill")
                         }
                         .controlSize(.small)
                     }
