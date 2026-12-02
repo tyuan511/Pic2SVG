@@ -28,8 +28,8 @@ public final class KVCache {
             let nk = MLX.zeros([b, heads, alloc, hd], dtype: newK.dtype)
             let nv = MLX.zeros([b, heads, alloc, hd], dtype: newV.dtype)
             if let oldK = keys, let oldV = values {
-                let trimmedK = prev % step != 0 ? oldK[0..., 0..., 0..<prev, 0...] : oldK
-                let trimmedV = prev % step != 0 ? oldV[0..., 0..., 0..<prev, 0...] : oldV
+                let trimmedK = prev != oldK.dim(2) ? oldK[0..., 0..., 0..<prev, 0...] : oldK
+                let trimmedV = prev != oldV.dim(2) ? oldV[0..., 0..., 0..<prev, 0...] : oldV
                 keys = MLX.concatenated([trimmedK, nk], axis: 2)
                 values = MLX.concatenated([trimmedV, nv], axis: 2)
             } else {
@@ -61,6 +61,13 @@ func causalMask(length: Int, offset: Int) -> MLXArray {
     return MLX.where(keep, MLXArray(0.0), MLXArray(Float32(-Double.infinity)))
 }
 
+// MARK: - Compiled elementwise kernels
+
+private let compiledSwiGLU: ([MLXArray]) -> [MLXArray] = MLX.compile(shapeless: true) { args in
+    let g = args[0], u = args[1]
+    return [g * sigmoid(g) * u]
+}
+
 // MARK: - Attention
 
 final class DeepseekAttention {
@@ -82,7 +89,7 @@ final class DeepseekAttention {
     }
 
     /// x: (B, L, D)
-    func callAsFunction(_ x: MLXArray, mask: MLXArray? = nil, cache: KVCache? = nil) -> MLXArray {
+    func callAsFunction(_ x: MLXArray, maskMode: MLXFast.ScaledDotProductAttentionMaskMode = .none, cache: KVCache? = nil) -> MLXArray {
         let b = x.dim(0), l = x.dim(1)
         var q = qProj(x).reshaped(b, l, SVGModelConfig.numAttentionHeads, SVGModelConfig.headDim).transposed(0, 2, 1, 3)
         var k = kProj(x).reshaped(b, l, SVGModelConfig.numKeyValueHeads, SVGModelConfig.headDim).transposed(0, 2, 1, 3)
@@ -96,7 +103,7 @@ final class DeepseekAttention {
             (k, v) = cache.update(keys: k, values: v)
         }
 
-        let out = MLXFast.scaledDotProductAttention(queries: q, keys: k, values: v, scale: scale, mask: mask)
+        let out = MLXFast.scaledDotProductAttention(queries: q, keys: k, values: v, scale: scale, mask: maskMode)
         let result = oProj(out.transposed(0, 2, 1, 3).reshaped(b, l, -1))
         return result
     }
@@ -122,14 +129,10 @@ final class DeepseekMLP {
                   intermediate: SVGModelConfig.intermediateSize)
     }
 
-
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         let g = gateProj(x), u = upProj(x)
-
-        let h = silu(g) * u
-
-        let out = downProj(h)
-        return out
+        let h = compiledSwiGLU([g, u])[0]
+        return downProj(h)
     }
 }
 
@@ -137,19 +140,21 @@ final class DeepseekMLP {
 
 /// Stacked expert weights (E, out, in) executed via gatherMM.
 final class SwitchLinear {
-    let weight: MLXArray          // (E, out, in) BF16, or (E, out, in/4) uint32 when quantized
+    let weight: MLXArray          // (E, out, in) BF16, or (E, out, in·bits/32) uint32 when quantized
     let scales: MLXArray?
     let biases: MLXArray?
+    let bits: Int
 
     /// Reads a stacked expert tensor; quantizes here unless the remap already
     /// produced a quantized stack (scales/biases present in the bag).
     init(bag: WeightBag, key: String) {
         let weight = bag.get("\(key).weight")
+        bits = bag.expertBits
         if bag.quantizeLanguage {
             if let s = bag.optional("\(key).scales") {
-                self.weight = weight; scales = s; biases = bag.optional("\(key).biases")
+                self.weight = weight; scales = s; biases = bag.optional("\(key).biases") ?? MLXArray(0)
             } else {
-                let (q, s, b) = MLX.quantized(weight, groupSize: 64, bits: 8, mode: .affine)
+                let (q, s, b) = MLX.quantized(weight, groupSize: 64, bits: bag.expertBits, mode: .affine)
                 self.weight = q; scales = s; biases = b ?? MLXArray(0)
             }
         } else {
@@ -161,14 +166,16 @@ final class SwitchLinear {
 
     /// Explicit gather: `lhs` indexes x's flattened batch dims, `rhs` picks experts.
     func raw(_ x: MLXArray, rhs: MLXArray, lhs: MLXArray, sorted: Bool) -> MLXArray {
+        let lhsU = lhs.dtype == .uint32 ? lhs : lhs.asType(.uint32)
+        let rhsU = rhs.dtype == .uint32 ? rhs : rhs.asType(.uint32)
         if let scales {
             return gatherQuantizedMM(x, weight, scales: scales, biases: biases,
-                                     lhsIndices: lhs.asType(.uint32), rhsIndices: rhs.asType(.uint32),
-                                     transpose: true, groupSize: 64, bits: 8, mode: .affine,
+                                     lhsIndices: lhsU, rhsIndices: rhsU,
+                                     transpose: true, groupSize: 64, bits: bits, mode: .affine,
                                      sortedIndices: sorted)
         }
-        return gatherMM(x, weight.transposed(0, 2, 1), lhsIndices: lhs.asType(.uint32),
-                        rhsIndices: rhs.asType(.uint32), sortedIndices: sorted)
+        return gatherMM(x, weight.transposed(0, 2, 1), lhsIndices: lhsU,
+                        rhsIndices: rhsU, sortedIndices: sorted)
     }
 }
 
@@ -176,6 +183,9 @@ final class SwitchGLU {
     let gateProj: SwitchLinear
     let upProj: SwitchLinear
     let downProj: SwitchLinear
+    private static let decodeLhs = MLX.zeros([1, SVGModelConfig.numExpertsPerTok], dtype: .uint32)
+    private static let decodeLhsDown = MLX.arange(0, SVGModelConfig.numExpertsPerTok, dtype: .uint32)
+        .reshaped(1, SVGModelConfig.numExpertsPerTok)
 
     init(bag: WeightBag, prefix: String) {
         gateProj = SwitchLinear(bag: bag, key: "\(prefix).switch_mlp.gate_proj")
@@ -189,12 +199,17 @@ final class SwitchGLU {
     func callAsFunction(_ x: MLXArray, indices: MLXArray) -> MLXArray {
         let n = indices.dim(0), k = indices.dim(1)
         let useSorted = n >= 64
-        let flat = indices.reshaped(n * k)
         var xa = x.expandedDimensions(axis: 1)                       // (N, 1, D)
         var idx2 = indices
-        var lhs = MLX.broadcast(MLX.arange(0, n, dtype: .uint32)[0..., .newAxis], to: [n, k])
+        var lhs: MLXArray
         var order: MLXArray?
+        if n == 1 && k == SVGModelConfig.numExpertsPerTok {
+            lhs = Self.decodeLhs
+        } else {
+            lhs = MLX.broadcast(MLX.arange(0, n, dtype: .uint32)[0..., .newAxis], to: [n, k])
+        }
         if useSorted {
+            let flat = indices.reshaped(n * k)
             let o = argSort(flat)
             order = o
             idx2 = MLX.take(flat, o).reshaped(n * k, 1)
@@ -204,9 +219,16 @@ final class SwitchGLU {
         }
         let g = gateProj.raw(xa, rhs: idx2, lhs: lhs, sorted: useSorted)
         let u = upProj.raw(xa, rhs: idx2, lhs: lhs, sorted: useSorted)
-        let hidden = MLXNN.silu(g) * u
+        let hidden = compiledSwiGLU([g, u])[0]
         let rhsDown = useSorted ? idx2 : indices
-        let lhsDown = useSorted ? lhs : MLX.arange(0, n * k, dtype: .uint32).reshaped(n, k)
+        let lhsDown: MLXArray
+        if useSorted {
+            lhsDown = lhs
+        } else if n == 1 && k == SVGModelConfig.numExpertsPerTok {
+            lhsDown = Self.decodeLhsDown
+        } else {
+            lhsDown = MLX.arange(0, n * k, dtype: .uint32).reshaped(n, k)
+        }
         let d = downProj.raw(hidden, rhs: rhsDown, lhs: lhsDown, sorted: useSorted)
         var out = d.reshaped(n * k, -1)
         if let order {
@@ -217,21 +239,23 @@ final class SwitchGLU {
 }
 
 final class MoEGate {
-    let weight: MLXArray                        // (64, 1280)
+    let weight: MLXArray                        // (64, 1280) original dtype (for cache export)
+    let weightT: MLXArray                       // (1280, 64) float32 pre-transposed for runtime
     let topK: Int
 
     init(bag: WeightBag, prefix: String) {
-        weight = bag.get("\(prefix).gate.weight")
+        let w = bag.get("\(prefix).gate.weight")
+        weight = w
+        weightT = w.transposed(-1, -2).asType(.float32)
         topK = SVGModelConfig.numExpertsPerTok
     }
 
     /// x: (N, D). Returns (indices (N, K) int32, weights (N, K)).
     func callAsFunction(_ x: MLXArray) -> (MLXArray, MLXArray) {
         // Upstream computes gate logits + softmax in float32.
-        let logits = MLX.matmul(x.asType(.float32), weight.transposed(-1, -2).asType(.float32))
+        let logits = MLX.matmul(x.asType(.float32), weightT)
         let scores = softmax(logits, axis: -1)
-        let sortedIdx = argSort(-scores, axis: -1)                      // descending by score
-        let topIdx = sortedIdx[0..., 0..<topK]
+        let topIdx = MLX.argPartition(-scores, kth: topK - 1, axis: -1)[0..., 0..<topK]
         let topWeights = MLX.takeAlong(scores, topIdx, axis: -1)
         // norm_topk_prob = false, routed_scaling_factor = 1.0 → weights pass through.
         return (topIdx, topWeights)
@@ -259,7 +283,7 @@ final class DeepseekMoE {
         let (idx, wt) = gate(flat)
 
         let expertOut = switchMLP(flat, indices: idx)                    // (N, K, D)
-        let summed = MLX.sum(expertOut.asType(.float32) * wt.asType(.float32)[0..., 0..., .newAxis],
+        let summed = MLX.sum(expertOut.asType(.float32) * wt[0..., 0..., .newAxis],
                              axis: 1)
             .asType(x.dtype)
             .reshaped(b, l, d)
@@ -291,9 +315,9 @@ final class DeepseekDecoderLayer {
         postAttentionLayerNorm = RMN(weight: bag.get("\(prefix).post_attention_layernorm.weight"), eps: SVGModelConfig.rmsNormEps)
     }
 
-    func callAsFunction(_ x: MLXArray, mask: MLXArray?, cache: KVCache?) -> MLXArray {
+    func callAsFunction(_ x: MLXArray, maskMode: MLXFast.ScaledDotProductAttentionMaskMode, cache: KVCache?) -> MLXArray {
         let n = inputLayerNorm(x)
-        let a = selfAttn(n, mask: mask, cache: cache)
+        let a = selfAttn(n, maskMode: maskMode, cache: cache)
         let h = x + a
         let pn = postAttentionLayerNorm(h)
         let f: MLXArray
@@ -337,21 +361,11 @@ public final class DeepseekLanguageModel {
             h = embed(inputIds!)
         }
 
-        let mask: MLXArray?
-        if causal && h.dim(1) > 1 {
-            let length = h.dim(1)
-            let offset = caches?.first?.offset ?? 0
-            let m = causalMask(length: length, offset: offset)
-                .reshaped(1, 1, length, length)
-                .asType(h.dtype)
-            mask = m
-        } else {
-            mask = nil
-        }
+        let maskMode: MLXFast.ScaledDotProductAttentionMaskMode = (causal && h.dim(1) > 1) ? .causal : .none
 
         var out = h
         for (i, layer) in layers.enumerated() {
-            out = layer(out, mask: mask, cache: caches?[i])
+            out = layer(out, maskMode: maskMode, cache: caches?[i])
         }
         return norm(out)
     }

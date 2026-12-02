@@ -30,13 +30,36 @@ public enum ImagePreprocess {
         let rgba = try loadOrientedRGBA(url)                    // (w, h)
         let pxCount = rgba.width * rgba.height
         var rgb = [Float](repeating: 0, count: pxCount * 3)
-        for i in 0..<pxCount {
-            let base = i * 4
-            let a = Float(rgba.bytes[base + 3])
-            let af = a / 255.0
-            for c in 0..<3 {
-                let v = Float(rgba.bytes[base + c])
-                rgb[i * 3 + c] = v * af + 255.0 * (1.0 - af)
+        rgba.bytes.withUnsafeBufferPointer { srcBuf in
+            rgb.withUnsafeMutableBufferPointer { dstBuf in
+                let src = srcBuf.baseAddress!
+                let dst = dstBuf.baseAddress!
+                let rows = rgba.height
+                let cols = rgba.width
+                DispatchQueue.concurrentPerform(iterations: rows) { y in
+                    let rowPx = y * cols
+                    for x in 0..<cols {
+                        let i = rowPx + x
+                        let base = i * 4
+                        let outBase = i * 3
+                        let a = src[base + 3]
+                        if a == 255 {
+                            dst[outBase + 0] = Float(src[base + 0])
+                            dst[outBase + 1] = Float(src[base + 1])
+                            dst[outBase + 2] = Float(src[base + 2])
+                        } else if a == 0 {
+                            dst[outBase + 0] = 255.0
+                            dst[outBase + 1] = 255.0
+                            dst[outBase + 2] = 255.0
+                        } else {
+                            let af = Float(a) / 255.0
+                            let inv = 255.0 * (1.0 - af)
+                            dst[outBase + 0] = Float(src[base + 0]) * af + inv
+                            dst[outBase + 1] = Float(src[base + 1]) * af + inv
+                            dst[outBase + 2] = Float(src[base + 2]) * af + inv
+                        }
+                    }
+                }
             }
         }
 
@@ -50,11 +73,18 @@ public enum ImagePreprocess {
         var out = [Float](repeating: padValue, count: resolution * resolution * 3)
         let offX = (resolution - rw) / 2
         let offY = (resolution - rh) / 2
-        for y in 0..<rh {
-            let srcRow = y * rw * 3
-            let dstRow = ((y + offY) * resolution + offX) * 3
-            for x in 0..<(rw * 3) {
-                out[dstRow + x] = ((resized[srcRow + x] / 255.0) - 0.5) / 0.5
+        let rowElems = rw * 3
+        resized.withUnsafeBufferPointer { srcBuf in
+            out.withUnsafeMutableBufferPointer { dstBuf in
+                let src = srcBuf.baseAddress!
+                let dst = dstBuf.baseAddress!
+                DispatchQueue.concurrentPerform(iterations: rh) { y in
+                    let srcRow = y * rowElems
+                    let dstRow = ((y + offY) * resolution + offX) * 3
+                    for x in 0..<rowElems {
+                        dst[dstRow + x] = ((src[srcRow + x] / 255.0) - 0.5) / 0.5
+                    }
+                }
             }
         }
         return PreparedImage(pixels: out, size: resolution)
@@ -93,14 +123,32 @@ public enum ImagePreprocess {
         }
 
         // Un-premultiply (CG premultipliedLast) so white-compositing math is exact.
-        for i in 0..<(iw * ih) {
-            let a = Int(raw[i * 4 + 3])
-            if a > 0, a < 255 {
-                for c in 0..<3 {
-                    let v = Int(raw[i * 4 + c])
-                    raw[i * 4 + c] = UInt8(min(255, (v * 255 + a / 2) / a))
+        let hasAlpha: Bool
+        switch cg.alphaInfo {
+        case .none, .noneSkipLast, .noneSkipFirst: hasAlpha = false
+        default: hasAlpha = true
+        }
+        if hasAlpha {
+            raw.withUnsafeMutableBufferPointer { buf in
+                let ptr = buf.baseAddress!
+                DispatchQueue.concurrentPerform(iterations: ih) { y in
+                    let rowStart = y * iw
+                    for x in 0..<iw {
+                        let base = (rowStart + x) * 4
+                        let a = Int(ptr[base + 3])
+                        if a > 0, a < 255 {
+                            let half = a / 2
+                            ptr[base + 0] = UInt8(min(255, (Int(ptr[base + 0]) * 255 + half) / a))
+                            ptr[base + 1] = UInt8(min(255, (Int(ptr[base + 1]) * 255 + half) / a))
+                            ptr[base + 2] = UInt8(min(255, (Int(ptr[base + 2]) * 255 + half) / a))
+                        }
+                    }
                 }
             }
+        }
+
+        if exifOrientation == 1 {
+            return (raw, iw, ih)
         }
 
         // Oriented dimensions.

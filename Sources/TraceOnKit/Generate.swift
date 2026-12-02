@@ -75,6 +75,7 @@ public final class SVGGenerator {
         let prepared = try ImagePreprocess.prepare(at: imageURL)
         let feats = model.encode(prepared.mlxArray())
         MLX.eval(feats)
+        MLX.Memory.clearCache()
         stats.encodeSeconds = Date().timeIntervalSince(t0)
         onEvent(.encoded(seconds: stats.encodeSeconds))
 

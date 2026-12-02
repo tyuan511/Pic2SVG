@@ -69,7 +69,10 @@ func samAddDecomposedRelPos(_ q: MLXArray, relPosH: MLXArray, relPosW: MLXArray,
 
 // MARK: - Attention
 
-final class SAMAttention {
+public final class SAMAttention {
+    /// Query-chunk size for the windowed/global attention; tunable for profiling.
+    public static var chunkSize = 1024
+    var biasMs = 0.0, sdpaMs = 0.0
     let numHeads: Int
     let headDim: Int
     let scale: Float
@@ -78,6 +81,37 @@ final class SAMAttention {
     let proj: Linear
     let relPosH: MLXArray
     let relPosW: MLXArray
+    private var relPosCache: (h: Int, w: Int, rhT: MLXArray, rwT: MLXArray)?
+
+    /// Fused Metal kernel for decomposed 2D relative position bias:
+    ///   out[bh, q, kh * W + kw] = relH[bh, start + q, kh] + relW[bh, start + q, kw]
+    /// Avoids slicing/reshaping `relH`/`relW` and performs coalesced writes.
+    private static let biasKernel = MLXFast.metalKernel(
+        name: "sam_decomposed_bias",
+        inputNames: ["rel_h", "rel_w", "params"],
+        outputNames: ["out"],
+        source: """
+            uint kw = thread_position_in_grid.x;
+            uint kh0 = thread_position_in_grid.y * 8;
+            uint bq = thread_position_in_grid.z;
+            uint start = params[0];
+            uint n = params[1];
+            uint total_bq = params[2];
+            if (kw >= W || bq >= total_bq) return;
+            uint bh = bq / n;
+            uint q = bq - bh * n;
+            uint row = bh * L + (start + q);
+            float w_val = float(rel_w[row * W + kw]);
+            uint h_base = row * H;
+            uint out_base = bq * (H * W) + kw;
+            for (uint i = 0; i < 8; ++i) {
+                uint kh = kh0 + i;
+                if (kh < H) {
+                    out[out_base + kh * W] = T(float(rel_h[h_base + kh]) + w_val);
+                }
+            }
+        """
+    )
 
     init(bag: WeightBag, prefix: String, dim: Int, numHeads: Int) {
         self.numHeads = numHeads
@@ -92,6 +126,59 @@ final class SAMAttention {
         relPosW = bag.get("\(prefix).attn.rel_pos_w")
     }
 
+    /// Bias variant under test (0 = original, 1 = expandedDimensions, 2 = broadcast_to).
+    public static var biasVariant = ProcessInfo.processInfo.environment["BIAS_VARIANT"].flatMap { Int($0) } ?? 1
+
+    /// (B·heads, L, kh, 1) + (B·heads, L, 1, kw) → (B, heads, n, L) additive mask chunk.
+    /// Slicing straight into a broadcast add is pathologically slow in MLX (~7×);
+    /// expanding on fresh axes first hits the fast elementwise path.
+    static func makeBias(biasH: MLXArray, biasW: MLXArray, start: Int, end: Int,
+                         B: Int, numHeads: Int, L: Int) -> MLXArray {
+        let n = end - start
+        switch biasVariant {
+        case 0:
+            return (biasH[0..., start..<end, 0..., 0...] + biasW[0..., start..<end, 0..., 0...])
+                .reshaped(B, numHeads, n, L)
+        case 1:
+            // Drop the singleton axes first so the add runs on plain 3-D strided views.
+            let kh = biasH.dim(2), kw = biasW.dim(3)
+            let h = biasH[0..., start..<end, 0..., 0...].reshaped(B * numHeads, n, kh)
+            let w = biasW[0..., start..<end, 0..., 0...].reshaped(B * numHeads, n, kw)
+            return (h[0..., 0..., 0..., .newAxis] + w[0..., 0..., .newAxis, 0...])
+                .reshaped(B, numHeads, n, L)
+        default:
+            let kh = biasH.dim(2), kw = biasW.dim(3)
+            let h = biasH[0..., start..<end, 0..., 0...].reshaped(B * numHeads, n, kh)
+            let w = biasW[0..., start..<end, 0..., 0...].reshaped(B * numHeads, n, kw)
+            let shape: [Int] = [B * numHeads, n, kh, kw]
+            return (MLX.broadcast(h[0..., 0..., 0..., .newAxis], to: shape)
+                    + MLX.broadcast(w[0..., 0..., .newAxis, 0...], to: shape))
+                .reshaped(B, numHeads, n, L)
+        }
+    }
+
+    /// Compute (B, numHeads, end-start, H*W) additive bias from contiguous
+    /// relH (B*numHeads, L, H) and relW (B*numHeads, L, W).
+    static func makeBiasMetal(relH: MLXArray, relW: MLXArray, start: Int, end: Int,
+                              B: Int, numHeads: Int, H: Int, W: Int) -> MLXArray {
+        let L = H * W
+        let n = end - start
+        let bh = B * numHeads
+        let totalBQ = bh * n
+        let params = MLXArray([UInt32(start), UInt32(n), UInt32(totalBQ)])
+        let gridY = (H + 7) / 8
+        let tgX = W <= 256 ? W : 128
+        let tgY = (tgX * 2 <= 256 && gridY % 2 == 0) ? 2 : 1
+        return biasKernel(
+            [relH, relW, params],
+            template: [("T", relH.dtype), ("L", L), ("H", H), ("W", W)],
+            grid: (W, gridY, totalBQ),
+            threadGroup: (tgX, tgY, 1),
+            outputShapes: [[B, numHeads, n, L]],
+            outputDTypes: [relH.dtype]
+        )[0]
+    }
+
     /// x: (B, H, W, C) — full grid (global blocks) or windowed batch. Returns same shape.
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         let B = x.dim(0), H = x.dim(1), W = x.dim(2), L = H * W
@@ -100,34 +187,69 @@ final class SAMAttention {
             .reshaped(B, L, 3, numHeads, headDim)
             .transposed(2, 0, 3, 1, 4)                    // (3, B, heads, L, hd)
         let q = qkv[0], k = qkv[1], v = qkv[2]
+        perfSink?("att.qkv", qkv)
         // Fold heads into batch for the rel-pos helper (python parity).
         let qFlat = q.reshaped(B * numHeads, L, headDim)
-        let (biasH, biasW) = samAddDecomposedRelPos(
-            qFlat, relPosH: relPosH, relPosW: relPosW,
-            qSize: (H, W), kSize: (H, W))                 // (B*heads, L, kh, 1) / (B*heads, L, 1, kw)
-        // Chunked SDPA over query blocks of 1024 tokens to bound bias memory;
-        // each chunk result is evaluated eagerly, matching the reference.
-        var outs: [MLXArray] = []
-        let chunk = 1024
-        var start = 0
-        while start < L {
-            let end = min(start + chunk, L)
-            let bias = (biasH[0..., start..<end, 0..., 0...]
-                        + biasW[0..., start..<end, 0..., 0...])
-                .reshaped(B, numHeads, end - start, L)    // (B, heads, n, L)
-            let o = MLXFast.scaledDotProductAttention(
-                queries: q[0..., 0..., start..<end, 0...], keys: k, values: v,
-                scale: scale, mask: bias)
-            MLX.eval(o)
-            outs.append(o)
-            start = end
+        let rhT: MLXArray
+        let rwT: MLXArray
+        if let cached = relPosCache, cached.h == H, cached.w == W {
+            rhT = cached.rhT
+            rwT = cached.rwT
+        } else {
+            let computedHT = samRelPos(qSize: H, kSize: H, relPos: relPosH).transposed(0, 2, 1)
+            let computedWT = samRelPos(qSize: W, kSize: W, relPos: relPosW).transposed(0, 2, 1)
+            MLX.eval(computedHT, computedWT)
+            relPosCache = (H, W, computedHT, computedWT)
+            rhT = computedHT
+            rwT = computedWT
         }
-        let joined = MLX.concatenated(outs, axis: 2)                 // (B, heads, L, hd)
+        let rq = qFlat.reshaped(B * numHeads, H, W, headDim)
+        let relH = MLX.matmul(rq, rhT).reshaped(B * numHeads, L, H)
+        let relW = MLX.matmul(rq.transposed(0, 2, 1, 3), rwT)
+            .transposed(0, 2, 1, 3)
+            .reshaped(B * numHeads, L, W)
+        perfSink?("att.relpos", relH)
+
+        let chunk = Self.chunkSize
+        let joined: MLXArray
+        if L <= chunk {
+            let bias = Self.makeBiasMetal(relH: relH, relW: relW, start: 0, end: L,
+                                          B: B, numHeads: numHeads, H: H, W: W)
+            joined = MLXFast.scaledDotProductAttention(
+                queries: q, keys: k, values: v, scale: scale, mask: bias)
+        } else {
+            // Chunked SDPA over query blocks with 2-deep asyncEval pipelining so
+            // GPU stays busy while bounding peak bias memory to at most 2 chunks.
+            var outs: [MLXArray] = []
+            var start = 0
+            let loopStart = perfSink != nil ? CFAbsoluteTimeGetCurrent() : 0
+            while start < L {
+                let end = min(start + chunk, L)
+                let tb = perfSink != nil ? CFAbsoluteTimeGetCurrent() : 0
+                let bias = Self.makeBiasMetal(relH: relH, relW: relW, start: start, end: end,
+                                              B: B, numHeads: numHeads, H: H, W: W)
+                if perfSink != nil { MLX.eval(bias); biasMs += (CFAbsoluteTimeGetCurrent() - tb) * 1000 }
+                let ts = perfSink != nil ? CFAbsoluteTimeGetCurrent() : 0
+                let o = MLXFast.scaledDotProductAttention(
+                    queries: q[0..., 0..., start..<end, 0...], keys: k, values: v,
+                    scale: scale, mask: bias)
+                MLX.eval(o)
+                if perfSink != nil { sdpaMs += (CFAbsoluteTimeGetCurrent() - ts) * 1000 }
+                outs.append(o)
+                start = end
+            }
+            if perfSink != nil { print(String(format: "   [att.loop] L=\(L) B=\(B) chunks=\((L + chunk - 1) / chunk) took %.0f ms (bias %.0f ms, sdpa+mask %.0f ms)", (CFAbsoluteTimeGetCurrent() - loopStart) * 1000, biasMs, sdpaMs)) }
+            biasMs = 0; sdpaMs = 0
+            joined = MLX.concatenated(outs, axis: 2)                 // (B, heads, L, hd)
+        }
+        perfSink?("att.sdpa", joined)
         let out = joined                                               // (B, heads, L, hd)
             .reshaped(B, numHeads, H, W, headDim)
             .transposed(0, 2, 3, 1, 4)
             .reshaped(B, H, W, -1)
+        perfSink?("att.reshape", out)
         let projected = proj(out)
+        perfSink?("att.proj", projected)
         return projected
     }
 }
@@ -158,6 +280,7 @@ final class SAMBlock {
         let attended: MLXArray
         if windowSize > 0 {
             let (windows, padHW) = windowPartition(a, windowSize: windowSize)
+            perfSink?("blk.partition", windows)
             let w = attn(windows)
             attended = windowUnpartition(w, windowSize: windowSize, padHW: padHW, hw: (x.dim(1), x.dim(2)))
         } else {
@@ -166,14 +289,16 @@ final class SAMBlock {
         let y = shortcut + attended
         let n2 = norm2(y)
         let g = geluExact(lin1(n2))
+        perfSink?("blk.mlp1", g)
         let m = lin2(g)
+        perfSink?("blk.mlp", m)
         return y + m
     }
 }
 
-/// Exact (erf-based) GELU matching `nn.GELU()` defaults.
+/// Exact (erf-based) GELU matching `nn.GELU()` defaults (compiled/fused in MLXNN).
 func geluExact(_ x: MLXArray) -> MLXArray {
-    x * (0.5 * (1.0 + erf(x * 0.7071067811865476)))
+    MLXNN.gelu(x)
 }
 
 // MARK: - Window partition
@@ -223,6 +348,7 @@ final class SAMEncoder {
     let neckLN2: LN
     let net2: Conv2
     let net3: Conv2
+    private var posEmbedCache: (grid: Int, dtype: DType, pe: MLXArray)?
 
     init(bag: WeightBag) {
         patchEmbed = Conv2(bag: bag, key: "sam_model.patch_embed.proj.weight", stride: 16, padding: 0, bias: true)
@@ -250,19 +376,32 @@ final class SAMEncoder {
     /// x: (1, 2048, 2048, 3) → (1, 32, 32, 1024)
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         var h = patchEmbed(x)                                        // (1, 128, 128, 768)
-        // Absolute pos embed: NHWC → NCHW Float32 bicubic 64→128 → NHWC.
+        perfSink?("sam.patch", h)
+        // Absolute pos embed: NHWC → NCHW Float32 bicubic 64→128 → NHWC (cached).
         let grid = h.dim(1)
-        let pe = bicubicNCHW(posEmbed.transposed(0, 3, 1, 2).asType(.float32),
-                             outH: grid, outW: grid).asType(h.dtype)
-            .transposed(0, 2, 3, 1)
+        let pe: MLXArray
+        if let cached = posEmbedCache, cached.grid == grid, cached.dtype == h.dtype {
+            pe = cached.pe
+        } else {
+            let computed = bicubicNCHW(posEmbed.transposed(0, 3, 1, 2).asType(.float32),
+                                       outH: grid, outW: grid).asType(h.dtype)
+                .transposed(0, 2, 3, 1)
+            MLX.eval(computed)
+            posEmbedCache = (grid, h.dtype, computed)
+            pe = computed
+        }
         h = h + pe
+        perfSink?("sam.posembed", h)
         for (i, blk) in blocks.enumerated() {
             h = blk(h)
+            perfSink?("sam.block\(i)", h)
         }
         h = neckLN1(neckConv1(h))
+        perfSink?("sam.neckconv", h)
         h = neckLN2(neckConv2(h))
         h = net2(h)                                                  // (1, 64, 64, 512)
         h = net3(h)                                                  // (1, 32, 32, 1024)
+        perfSink?("sam.neck", h)
         return h
     }
 }

@@ -1,7 +1,6 @@
 // Model.swift — UnlimitedSVG model: DeepEncoder (SAM + DeepCLIP) + projector +
-// DeepseekV2 MoE decoder + LM head. Loads the official Hugging Face checkpoint
-// (model-00001-of-000001.safetensors, BF16) with in-memory key remapping, so no
-// offline conversion step is required.
+// DeepseekV2 MoE decoder + LM head. Accepts Baidu's original BF16 checkpoint
+// and the pre-quantized Xylolabs MLX 4-bit and 8-bit checkpoints.
 
 import Foundation
 import MLX
@@ -12,6 +11,13 @@ public enum Precision: String, CaseIterable, Sendable {
     case bf16
     /// Language model + LM head INT8 (group 64); vision tower stays BF16 (~5 GB).
     case int8
+    /// Like int8 but the 64 routed experts are INT4: halves the per-token expert
+    /// weight traffic (the decode bottleneck) with negligible quality loss.
+    case int4experts = "int4e"
+
+    var quantizesLanguage: Bool { self != .bf16 }
+    var expertBits: Int { self == .int4experts ? 4 : 8 }
+    var cacheDirectoryName: String { self == .int4experts ? "traceon-int4e" : "traceon-int8" }
 }
 
 public enum TraceOnError: Error, CustomStringConvertible {
@@ -37,8 +43,9 @@ public final class UnlimitedSVGModel {
     let imageNewline: MLXArray
     let viewSeparator: MLXArray
     let dtype: DType
+    let visionDType: DType
 
-    init(bag: WeightBag, dtype: DType) {
+    init(bag: WeightBag, dtype: DType, visionDType: DType = .bfloat16) {
         language = DeepseekLanguageModel(bag: bag)
         sam = SAMEncoder(bag: bag)
         clip = DeepCLIPModel(bag: bag)
@@ -47,10 +54,11 @@ public final class UnlimitedSVGModel {
         imageNewline = bag.get("image_newline")
         viewSeparator = bag.get("view_seperator")
         self.dtype = dtype
+        self.visionDType = visionDType
 
         // The CLIP patch-embedding conv is present in the checkpoint but unused
         // (SAM supplies the patch tokens) — the reference leaves it out as well.
-        var leftover = bag.remaining.filter { $0 != "vision_model.embeddings.patch_embedding.weight" }
+        let leftover = bag.remaining.filter { $0 != "vision_model.embeddings.patch_embedding.weight" }
         if !leftover.isEmpty {
             print("[TraceOn] 警告: \(leftover.count) 个未使用的权重键, 例如 \(leftover.prefix(5).joined(separator: ", "))")
         }
@@ -58,41 +66,113 @@ public final class UnlimitedSVGModel {
 
     // MARK: - Loading
 
-    public static func load(modelDir: URL, dtype: DType = .bfloat16, precision: Precision = .bf16,
+    /// Returns the fixed precision of a supported mlx-vlm checkpoint, or nil
+    /// for the original Baidu layout.
+    public static func prequantizedPrecision(modelDir: URL) throws -> Precision? {
+        let configURL = modelDir.appendingPathComponent("config.json")
+        guard FileManager.default.fileExists(atPath: configURL.path) else {
+            throw TraceOnError.missingFile(configURL.path)
+        }
+        let data = try Data(contentsOf: configURL)
+        guard let config = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw TraceOnError.badCheckpoint("config.json 必须是 JSON 对象")
+        }
+        guard config["model_type"] as? String == "deepseekocr" else { return nil }
+        guard let quantization = config["quantization"] as? [String: Any],
+              quantization["group_size"] as? Int == 64,
+              quantization["mode"] as? String == "affine" else {
+            throw TraceOnError.badCheckpoint("预量化模型需要使用 group 64 仿射量化")
+        }
+        switch quantization["bits"] as? Int {
+        case 4: return .int4experts
+        case 8: return .int8
+        default: throw TraceOnError.badCheckpoint("目前支持 Xylolabs MLX 4-bit 和 8-bit 预量化模型")
+        }
+    }
+
+    private static func isVisionKey(_ key: String) -> Bool {
+        key.hasPrefix("sam_model.") || key.hasPrefix("vision_model.")
+            || key.hasPrefix("projector.") || key == "image_newline" || key == "view_seperator"
+    }
+
+    private static func castVisionWeights(_ weights: [String: MLXArray], to target: DType) -> [String: MLXArray] {
+        guard target != .bfloat16 else { return weights }
+        var out: [String: MLXArray] = Dictionary(minimumCapacity: weights.count)
+        for (k, v) in weights {
+            if isVisionKey(k) && v.dtype == .bfloat16 {
+                out[k] = v.asType(target)
+            } else {
+                out[k] = v
+            }
+        }
+        return out
+    }
+
+    /// Use FP16 vision weights on 24 GiB+ Macs (where extra wired memory has no
+    /// swap pressure); stay zero-copy BF16 mmap on 16 GiB Macs so prefill/decode
+    /// keep full memory headroom.
+    public static var defaultVisionDType: DType {
+        ProcessInfo.processInfo.physicalMemory >= 24 * 1024 * 1024 * 1024 ? .float16 : .bfloat16
+    }
+
+    public static func load(modelDir: URL, dtype: DType = .bfloat16,
+                            visionDType: DType = UnlimitedSVGModel.defaultVisionDType,
+                            precision: Precision = .bf16,
                             progress: ((String) -> Void)? = nil) throws -> UnlimitedSVGModel {
         let primary = modelDir.appendingPathComponent("model-00001-of-000001.safetensors")
         let fallback = modelDir.appendingPathComponent("model.safetensors")
+        if let packedPrecision = try prequantizedPrecision(modelDir: modelDir) {
+            guard FileManager.default.fileExists(atPath: fallback.path) else {
+                throw TraceOnError.missingFile(fallback.path)
+            }
+            progress?("读取 Xylolabs MLX \(packedPrecision.expertBits)-bit 预量化权重…")
+            let arrays = try remapPrequantizedMLX(MLX.loadArrays(url: fallback), expertBits: packedPrecision.expertBits)
+            return modelFromQuantizedWeights(arrays, dtype: dtype, visionDType: visionDType,
+                                             precision: packedPrecision, progress: progress)
+        }
+
         let shard = FileManager.default.fileExists(atPath: primary.path) ? primary : fallback
         guard FileManager.default.fileExists(atPath: shard.path) else {
             throw TraceOnError.missingFile(primary.path)
         }
-        let cfgURL = modelDir.appendingPathComponent("config.json")
-        guard FileManager.default.fileExists(atPath: cfgURL.path) else {
-            throw TraceOnError.missingFile(cfgURL.path)
-        }
 
-        if precision == .int8 {
-            return try loadINT8WithCache(shard: shard, dtype: dtype, progress: progress)
+        if precision.quantizesLanguage {
+            return try loadQuantizedWithCache(shard: shard, dtype: dtype, visionDType: visionDType,
+                                              precision: precision, progress: progress)
         }
         progress?("读取权重 (约 6.7 GB, 需要一点时间)…")
         var raw = try MLX.loadArrays(url: shard)
         progress?("重映射专家权重…")
         var converted = try Self.remapOfficial(raw)
         raw.removeAll()
+        converted = castVisionWeights(converted, to: visionDType)
         let bag = WeightBag(converted)
         progress?("构建模型…")
-        let model = UnlimitedSVGModel(bag: bag, dtype: dtype)
+        let model = UnlimitedSVGModel(bag: bag, dtype: dtype, visionDType: visionDType)
         converted.removeAll()
         bag.release()
         progress?("预分配显存…")
+        MLX.eval(model.visionEval())
         MLX.eval(model.allEval())
-        MLX.GPU.clearCache()
+        MLX.Memory.clearCache()
         return model
     }
 
     /// Cache location for the converted INT8 checkpoint (next to the official one).
     public static func int8CacheDirectory(for modelDir: URL) -> URL {
         modelDir.appendingPathComponent("traceon-int8", isDirectory: true)
+    }
+
+    public static func cacheDirectory(for modelDir: URL, precision: Precision) -> URL {
+        modelDir.appendingPathComponent(precision.cacheDirectoryName, isDirectory: true)
+    }
+
+    public static func cacheState(for modelDir: URL, precision: Precision) -> (exists: Bool, bytes: Int64) {
+        guard precision.quantizesLanguage else { return (false, 0) }
+        let f = cacheDirectory(for: modelDir, precision: precision).appendingPathComponent("model.safetensors")
+        let size = (try? FileManager.default.attributesOfItem(atPath: f.path)[.size] as? Int64) ?? 0
+        let minimumSize: Int64 = precision == .int4experts ? 2_700_000_000 : 3_500_000_000
+        return (size >= minimumSize, size)
     }
 
     public static func int8CacheState(for modelDir: URL) -> (exists: Bool, bytes: Int64) {
@@ -104,46 +184,118 @@ public final class UnlimitedSVGModel {
     /// INT8 path: the language model + LM head are quantized once and cached as a
     /// safetensors file (~4.6 GB), so subsequent loads never hold BF16 and INT8
     /// weights at the same time. Peak memory ≈ the INT8 model size.
-    private static func loadINT8WithCache(shard: URL, dtype: DType,
-                                          progress: ((String) -> Void)?) throws -> UnlimitedSVGModel {
+    private static func loadQuantizedWithCache(shard: URL, dtype: DType, visionDType: DType,
+                                               precision: Precision,
+                                               progress: ((String) -> Void)?) throws -> UnlimitedSVGModel {
         let modelDir = shard.deletingLastPathComponent()
-        let dir = int8CacheDirectory(for: modelDir).standardizedFileURL
+        let dir = cacheDirectory(for: modelDir, precision: precision).standardizedFileURL
         let cacheFile = dir.appendingPathComponent("model.safetensors")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let (ready, _) = int8CacheState(for: modelDir)
+        let (ready, _) = cacheState(for: modelDir, precision: precision)
         if !ready {
-            progress?("首次使用 INT8：读取 BF16 权重并量化（一次性，约 1 分钟）…")
+            progress?("首次使用 \(precision == .int4experts ? "INT4 专家" : "INT8")：读取 BF16 权重并量化（一次性，约 1 分钟）…")
             var raw = try MLX.loadArrays(url: shard)
-            var converted = try Self.remapOfficial(raw, quantizeExperts: true)
+            var converted = try Self.remapOfficial(raw, quantizeExperts: precision.quantizesLanguage,
+                                                    expertBits: precision.expertBits)
             raw.removeAll()
             let bag = WeightBag(converted)
             bag.quantizeLanguage = true
-            let model = UnlimitedSVGModel(bag: bag, dtype: dtype)
+            bag.expertBits = precision.expertBits
+            let model = UnlimitedSVGModel(bag: bag, dtype: dtype, visionDType: .bfloat16)
             converted.removeAll()
             bag.release()
             MLX.eval(model.allEval())
-            progress?("写入 INT8 缓存（约 4.6 GB）…")
+            progress?("写入量化缓存…")
             let arrays = model.parametersByName()
             MLX.eval(Array(arrays.values))
             let tmp = dir.appendingPathComponent("model.part.safetensors")
             try? FileManager.default.removeItem(at: tmp)
             try MLX.save(arrays: arrays, url: tmp)
             _ = try? FileManager.default.replaceItemAt(cacheFile, withItemAt: tmp)
-            MLX.GPU.clearCache()
+            MLX.Memory.clearCache()
+            if visionDType != .bfloat16 {
+                return modelFromQuantizedWeights(try MLX.loadArrays(url: cacheFile), dtype: dtype,
+                                                 visionDType: visionDType, precision: precision, progress: progress)
+            }
             return model
         }
-        progress?("读取 INT8 缓存 (约 4.6 GB)…")
-        var arrays = try MLX.loadArrays(url: cacheFile)
-        let bag = WeightBag(arrays)
+        progress?("读取量化缓存 (\(precision == .int4experts ? "约 3 GB" : "约 4.6 GB"))…")
+        let arrays = try MLX.loadArrays(url: cacheFile)
+        return modelFromQuantizedWeights(arrays, dtype: dtype, visionDType: visionDType,
+                                         precision: precision, progress: progress)
+    }
+
+    private static func modelFromQuantizedWeights(_ arrays: [String: MLXArray], dtype: DType,
+                                                   visionDType: DType,
+                                                   precision: Precision,
+                                                   progress: ((String) -> Void)?) -> UnlimitedSVGModel {
+        var typed = castVisionWeights(arrays, to: visionDType)
+        let bag = WeightBag(typed)
         bag.quantizeLanguage = true
+        bag.expertBits = precision.expertBits
         progress?("构建模型…")
-        let model = UnlimitedSVGModel(bag: bag, dtype: dtype)
-        arrays.removeAll()
+        let model = UnlimitedSVGModel(bag: bag, dtype: dtype, visionDType: visionDType)
+        typed.removeAll()
         bag.release()
         progress?("预分配显存…")
+        if visionDType != .bfloat16 {
+            MLX.eval(model.visionEval())
+        }
         MLX.eval(model.allEval())
-        MLX.GPU.clearCache()
+        MLX.Memory.clearCache()
         return model
+    }
+
+    /// mlx-vlm has already stacked the experts and put convolution filters in
+    /// MLX layout. Keep the packed tensors intact and translate only the keys.
+    private static func remapPrequantizedMLX(_ weights: [String: MLXArray], expertBits: Int) throws -> [String: MLXArray] {
+        let languagePrefix = "language_model.model."
+        let headPrefix = "language_model.lm_head."
+        let projectorPrefix = "projector.layers."
+        var converted: [String: MLXArray] = [:]
+        converted.reserveCapacity(weights.count)
+        for (key, array) in weights {
+            let target: String
+            if key.hasPrefix(languagePrefix) {
+                target = "language." + key.dropFirst(languagePrefix.count)
+            } else if key.hasPrefix(headPrefix) {
+                target = "lm_head." + key.dropFirst(headPrefix.count)
+            } else if key.hasPrefix(projectorPrefix) {
+                target = "projector." + key.dropFirst(projectorPrefix.count)
+            } else if key == "view_separator" {
+                target = "view_seperator"
+            } else {
+                target = key
+            }
+            guard converted.updateValue(array, forKey: target) == nil else {
+                throw TraceOnError.badCheckpoint("重复权重键 \(target)")
+            }
+        }
+
+        var quantizedModules = ["language.embed_tokens", "lm_head"]
+        for layer in 0..<SVGModelConfig.numHiddenLayers {
+            let prefix = "language.layers.\(layer)"
+            quantizedModules += ["q_proj", "k_proj", "v_proj", "o_proj"].map { "\(prefix).self_attn.\($0)" }
+            for projection in ["gate_proj", "up_proj", "down_proj"] {
+                if layer == 0 {
+                    quantizedModules.append("\(prefix).mlp.\(projection)")
+                } else {
+                    quantizedModules.append("\(prefix).mlp.shared_experts.\(projection)")
+                    quantizedModules.append("\(prefix).mlp.switch_mlp.\(projection)")
+                }
+            }
+        }
+        for key in quantizedModules {
+            let bits = key.contains(".switch_mlp.") ? expertBits : 8
+            guard let weight = converted[key + ".weight"], weight.dtype == .uint32,
+                  let scales = converted[key + ".scales"],
+                  let biases = converted[key + ".biases"],
+                  !scales.shape.isEmpty, scales.shape == biases.shape,
+                  weight.shape == Array(scales.shape.dropLast()) + [scales.dim(-1) * 64 * bits / 32] else {
+                throw TraceOnError.badCheckpoint("\(key) 不是预期的 \(bits)-bit、group 64 权重")
+            }
+        }
+        return converted
     }
 
     /// Flat map of every parameter (BF16 vision + INT8 language) for caching.
@@ -215,6 +367,43 @@ public final class UnlimitedSVGModel {
         return out.filter { $0.value != nil }.mapValues { $0! }
     }
 
+    /// Vision weights materialized separately so BF16->FP16 casts finish during load
+    /// without forcing extra copies of the language model weights.
+    func visionEval() -> [MLXArray] {
+        var arrays: [MLXArray] = []
+        func appendLN(_ n: LN) {
+            if let w = n.weight { arrays.append(w) }
+            if let b = n.bias { arrays.append(b) }
+        }
+        arrays.append(imageNewline)
+        arrays.append(viewSeparator)
+        arrays.append(projector.weight)
+        if let b = projector.bias { arrays.append(b) }
+        arrays.append(sam.posEmbed)
+        arrays.append(sam.patchEmbed.weight)
+        if let b = sam.patchEmbed.bias { arrays.append(b) }
+        arrays.append(contentsOf: [sam.neckConv1.weight, sam.neckConv2.weight, sam.net2.weight, sam.net3.weight])
+        appendLN(sam.neckLN1); appendLN(sam.neckLN2)
+        for b in sam.blocks {
+            appendLN(b.norm1); appendLN(b.norm2)
+            arrays.append(b.attn.qkv.weight); if let bi = b.attn.qkv.bias { arrays.append(bi) }
+            arrays.append(b.attn.proj.weight); if let bi = b.attn.proj.bias { arrays.append(bi) }
+            arrays.append(contentsOf: [b.attn.relPosH, b.attn.relPosW])
+            arrays.append(b.lin1.weight); if let bi = b.lin1.bias { arrays.append(bi) }
+            arrays.append(b.lin2.weight); if let bi = b.lin2.bias { arrays.append(bi) }
+        }
+        arrays.append(contentsOf: [clip.classEmbedding, clip.positionEmbedding])
+        appendLN(clip.preLayerNorm)
+        for l in clip.layers {
+            appendLN(l.layerNorm1); appendLN(l.layerNorm2)
+            arrays.append(l.selfAttn.qkvProj.weight); if let bi = l.selfAttn.qkvProj.bias { arrays.append(bi) }
+            arrays.append(l.selfAttn.outProj.weight); if let bi = l.selfAttn.outProj.bias { arrays.append(bi) }
+            arrays.append(l.mlp.fc1.weight); if let bi = l.mlp.fc1.bias { arrays.append(bi) }
+            arrays.append(l.mlp.fc2.weight); if let bi = l.mlp.fc2.bias { arrays.append(bi) }
+        }
+        return arrays
+    }
+
     /// Everything that must be materialized on the GPU once.
     func allEval() -> [MLXArray] {
         var arrays: [MLXArray] = []
@@ -237,7 +426,7 @@ public final class UnlimitedSVGModel {
                 arrays.append(contentsOf: [m.gateProj.weight, m.upProj.weight, m.downProj.weight])
             }
             if let moe = l.moe {
-                arrays.append(moe.gate.weight)
+                arrays.append(moe.gate.weightT)
                 for sl in [moe.switchMLP.gateProj, moe.switchMLP.upProj, moe.switchMLP.downProj] {
                     arrays.append(sl.weight)
                     if let sc = sl.scales { arrays.append(sc) }
@@ -257,7 +446,8 @@ public final class UnlimitedSVGModel {
     ///  - projector.layers.* → projector.*
     ///  - routed experts stacked into (64, out, in) switch_mlp tensors
     ///  - 4-D conv weights transposed (O I KH KW) → (O KH KW I) for NHWC MLX convs
-    public static func remapOfficial(_ weights: [String: MLXArray], quantizeExperts: Bool = false) throws -> [String: MLXArray] {
+    public static func remapOfficial(_ weights: [String: MLXArray], quantizeExperts: Bool = false,
+                                     expertBits: Int = 8) throws -> [String: MLXArray] {
         var converted: [String: MLXArray] = [:]
 
         // Stack routed experts for layers 1..11. With `quantizeExperts` each expert is
@@ -274,7 +464,7 @@ public final class UnlimitedSVGModel {
                         throw TraceOnError.badCheckpoint("缺少专家权重 \(key)")
                     }
                     if quantizeExperts {
-                        let (qv, sv, bv) = MLX.quantized(t, groupSize: 64, bits: 8, mode: .affine)
+                        let (qv, sv, bv) = MLX.quantized(t, groupSize: 64, bits: expertBits, mode: .affine)
                         tensors.append(qv); scales.append(sv)
                         if let bv { biases.append(bv) }
                     } else {
@@ -319,19 +509,19 @@ public final class UnlimitedSVGModel {
 
     /// Encode the prepared image into (1057, hidden) visual features with 2-D tile tagging.
     public func encode(_ image: MLXArray) -> MLXArray {
-        let x = image.asType(dtype)
+        let x = image.asType(visionDType)
         let sam = self.sam(x)                                        // (1, 32, 32, 1024)
         let clip = self.clip(x, sam: sam)[0..., 1..., 0...]           // (1, 1024, 1024)
         let samFlat = sam.reshaped(1, 1024, 1024)
         let fused = projector(MLX.concatenated([clip, samFlat], axis: -1))   // (1, 1024, 1280)
         // 2-D tile tag: newline token after each row of 32, then one view separator.
         let rows = fused.reshaped(SVGModelConfig.tileRows, SVGModelConfig.tileCols, -1)
-        let newline = MLX.zeros([SVGModelConfig.tileRows, 1, SVGModelConfig.hiddenSize], dtype: dtype)
-            + imageNewline.asType(dtype)
+        let newline = MLX.zeros([SVGModelConfig.tileRows, 1, SVGModelConfig.hiddenSize], dtype: visionDType)
+            + imageNewline.asType(visionDType)
         let tagged = MLX.concatenated([rows, newline], axis: 1)      // (32, 33, 1280)
         let flat = tagged.reshaped(-1, SVGModelConfig.hiddenSize)    // (1056, 1280)
-        let feats = MLX.concatenated([flat, viewSeparator.asType(dtype)[.newAxis, 0...]], axis: 0)  // (1057, 1280)
-        return feats
+        let feats = MLX.concatenated([flat, viewSeparator.asType(visionDType)[.newAxis, 0...]], axis: 0)  // (1057, 1280)
+        return visionDType == dtype ? feats : feats.asType(dtype)
     }
 
     public func makeCaches() -> [KVCache] { language.makeCaches() }

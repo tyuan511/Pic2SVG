@@ -11,8 +11,12 @@ import Foundation
 import MLX
 import MLXNN
 
-func quickGELU(_ x: MLXArray) -> MLXArray {
+private let compiledQuickGELU: (MLXArray) -> MLXArray = MLX.compile(shapeless: true) { x in
     x * sigmoid(1.702 * x)
+}
+
+func quickGELU(_ x: MLXArray) -> MLXArray {
+    compiledQuickGELU(x)
 }
 
 final class CLIPAttention {
@@ -83,6 +87,7 @@ final class DeepCLIPModel {
     let positionEmbedding: MLXArray                    // (257, 1024)
     let preLayerNorm: LN                        // checkpoint key: pre_layrnorm (sic)
     let layers: [CLIPEncoderLayer]
+    private var posCache: (tgtTokens: Int, dtype: DType, table: MLXArray)?
 
     init(bag: WeightBag) {
         classEmbedding = bag.get("vision_model.embeddings.class_embedding")
@@ -102,6 +107,9 @@ final class DeepCLIPModel {
 
     /// Interpolate (257, 1024) pos table (16×16 grid + CLS) to tgtTokens (1025 = 32²+1).
     func absolutePositions(tgtTokens: Int, dtype: DType) -> MLXArray {
+        if let cached = posCache, cached.tgtTokens == tgtTokens, cached.dtype == dtype {
+            return cached.table
+        }
         let all = positionEmbedding.reshaped(-1, positionEmbedding.dim(1))   // (257, 1024)
         let cls = all[0..<1]
         let grid = all[1...]
@@ -118,6 +126,8 @@ final class DeepCLIPModel {
             resized = grid
         }
         let table = concatenated([cls, resized], axis: 0).reshaped(1, tgtSize * tgtSize + 1, -1)
+        MLX.eval(table)
+        posCache = (tgtTokens, dtype, table)
         return table
     }
 
@@ -131,6 +141,7 @@ final class DeepCLIPModel {
         var h = preLayerNorm(emb)
         for (i, layer) in layers.enumerated() {
             h = layer(h)
+            if i % 6 == 5 || i == 0 { perfSink?("clip.layers", h) }
         }
         return h
     }

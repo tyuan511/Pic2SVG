@@ -11,6 +11,8 @@ public final class WeightBag {
     /// When true, language-model linears / experts / embeddings are quantized to
     /// INT8 (group 64) as they are read.
     public var quantizeLanguage = false
+    /// Bit width for the routed-expert stacks (8 or 4).
+    public var expertBits = 8
 
     public init(_ weights: [String: MLXArray]) {
         self.weights = weights

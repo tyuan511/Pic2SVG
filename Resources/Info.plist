@@ -26,6 +26,7 @@
                 <string>public.png</string><string>public.jpeg</string><string>public.tiff</string>
                 <string>com.compuserve.gif</string><string>org.webmproject.webp</string>
                 <string>public.heic</string><string>com.microsoft.bmp</string>
+                <string>public.svg-image</string>
             </array>
         </dict>
     </array>

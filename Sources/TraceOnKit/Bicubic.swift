@@ -112,41 +112,52 @@ public enum PILResize {
 
         // Horizontal pass: (h, w, 3) -> (h, outW, 3)
         var mid = [Float](repeating: 0, count: height * toWidth * 3)
-        mid.withUnsafeMutableBufferPointer { mb in
-            var m = mb
-            for y in 0..<height {
-                for (ox, (idx, w)) in tx.enumerated() {
-                    var r: Float = 0, g: Float = 0, b: Float = 0
-                    for k in 0..<idx.count {
-                        let s = (y * width + idx[k]) * 3
-                        let wt = w[k]
-                        r += src[s] * wt
-                        g += src[s + 1] * wt
-                        b += src[s + 2] * wt
+        src.withUnsafeBufferPointer { sb in
+            mid.withUnsafeMutableBufferPointer { mb in
+                let srcPtr = sb.baseAddress!
+                let dstPtr = mb.baseAddress!
+                DispatchQueue.concurrentPerform(iterations: height) { y in
+                    let rowSrc = y * width
+                    let rowDst = y * toWidth
+                    for ox in 0..<toWidth {
+                        let (idx, w) = tx[ox]
+                        var r: Float = 0, g: Float = 0, b: Float = 0
+                        for k in 0..<idx.count {
+                            let s = (rowSrc + idx[k]) * 3
+                            let wt = w[k]
+                            r += srcPtr[s] * wt
+                            g += srcPtr[s + 1] * wt
+                            b += srcPtr[s + 2] * wt
+                        }
+                        let d = (rowDst + ox) * 3
+                        dstPtr[d] = r; dstPtr[d + 1] = g; dstPtr[d + 2] = b
                     }
-                    let d = (y * toWidth + ox) * 3
-                    m[d] = r; m[d + 1] = g; m[d + 2] = b
                 }
             }
         }
 
         // Vertical pass: (h, outW, 3) -> (outH, outW, 3)
         var dst = [Float](repeating: 0, count: toHeight * toWidth * 3)
-        dst.withUnsafeMutableBufferPointer { db in
-            var d = db
-            for (oy, (idx, w)) in ty.enumerated() {
-                for x in 0..<toWidth {
-                    var r: Float = 0, g: Float = 0, b: Float = 0
-                    for k in 0..<idx.count {
-                        let s = (idx[k] * toWidth + x) * 3
-                        let wt = w[k]
-                        r += mid[s] * wt
-                        g += mid[s + 1] * wt
-                        b += mid[s + 2] * wt
+        mid.withUnsafeBufferPointer { mb in
+            dst.withUnsafeMutableBufferPointer { db in
+                let midPtr = mb.baseAddress!
+                let dstPtr = db.baseAddress!
+                DispatchQueue.concurrentPerform(iterations: toHeight) { oy in
+                    let (idx, w) = ty[oy]
+                    let rowDst = oy * toWidth
+                    for x in 0..<toWidth {
+                        var r: Float = 0, g: Float = 0, b: Float = 0
+                        for k in 0..<idx.count {
+                            let s = (idx[k] * toWidth + x) * 3
+                            let wt = w[k]
+                            r += midPtr[s] * wt
+                            g += midPtr[s + 1] * wt
+                            b += midPtr[s + 2] * wt
+                        }
+                        let o = (rowDst + x) * 3
+                        // Pillow stores uint8: clip overshoot/undershoot, round half up.
+                        dstPtr[o] = clip8(r); dstPtr[o + 1] = clip8(g); dstPtr[o + 2] = clip8(b)
                     }
-                    let o = (oy * toWidth + x) * 3
-                    // Pillow stores uint8: clip overshoot/undershoot, round half up.
-                    d[o] = clip8(r); d[o + 1] = clip8(g); d[o + 2] = clip8(b)
                 }
             }
         }

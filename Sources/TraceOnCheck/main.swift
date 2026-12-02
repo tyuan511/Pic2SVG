@@ -18,13 +18,28 @@ struct TraceOnCheck {
         var modelDir = URL(fileURLWithPath: "DL")
         var image: String?
         var dumpDir: URL?
+        var bench = false
+        var precision = Precision.bf16
+        var cacheMiB: Int?
+        var steps = 120
         while let arg = args.first {
             args.removeFirst()
             switch arg {
+            case "bench": bench = true
             case "--image": image = args.isEmpty ? nil : args.removeFirst()
             case "--dump": dumpDir = URL(fileURLWithPath: args.isEmpty ? "/tmp/traceon-dump" : args.removeFirst())
+            case "--int8": precision = .int8
+    case "--int4e": precision = .int4experts
+            case "--cache-mib": cacheMiB = Int(args.isEmpty ? "0" : args.removeFirst())
+            case "--steps": steps = Int(args.isEmpty ? "120" : args.removeFirst()) ?? 120
             default: modelDir = URL(fileURLWithPath: arg)
             }
+        }
+        if bench {
+            guard let image else { throw TraceOnError.invalidOutput("bench 需要 --image") }
+            try Bench.run(modelDir: modelDir, image: URL(fileURLWithPath: image), precision: precision,
+                           cacheMiB: cacheMiB, steps: steps)
+            return
         }
 
         // 1. Tokenizer
@@ -62,7 +77,7 @@ struct TraceOnCheck {
         // 3. Optional inference dump
         if let image, let dumpDir {
             try FileManager.default.createDirectory(at: dumpDir, withIntermediateDirectories: true)
-            MLX.GPU.set(cacheLimit: 512 * 1024 * 1024)
+            MLX.Memory.cacheLimit = 512 * 1024 * 1024
             let model = try UnlimitedSVGModel.load(modelDir: modelDir)
             let prepared = try ImagePreprocess.prepare(at: URL(fileURLWithPath: image))
             try NPY.save(MLXArray(prepared.pixels, [2048, 2048, 3]), to: dumpDir.appendingPathComponent("pixels.npy"))

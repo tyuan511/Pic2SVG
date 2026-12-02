@@ -39,6 +39,7 @@ while let arg = args.first {
     case "--max-tokens": maxTokens = Int(argValue(arg, &args)) ?? maxTokens
     case "--no-stream": stream = false
     case "--int8": precision = .int8
+    case "--int4e": precision = .int4experts
     default: images.append(arg)
     }
 }
@@ -48,7 +49,7 @@ guard !images.isEmpty else {
 try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
 // Cap the MLX allocator cache like the reference (--cache-mib 512).
-MLX.GPU.set(cacheLimit: 512 * 1024 * 1024)
+MLX.Memory.cacheLimit = 512 * 1024 * 1024
 
 let t0 = Date()
 let model = try UnlimitedSVGModel.load(modelDir: modelDir, precision: precision) { msg in

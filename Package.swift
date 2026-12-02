@@ -17,7 +17,7 @@ let package = Package(
         // Hugging Face tokenizers (tokenizer.json)
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.4.0"),
         // Pin: latest 1.3.x needs experimental features this toolchain doesn't enable
-        .package(url: "https://github.com/apple/swift-collections.git", .exact("1.2.1")),
+        .package(url: "https://github.com/apple/swift-collections.git", exact: "1.2.1"),
     ],
     targets: [
         .target(
@@ -36,6 +36,10 @@ let package = Package(
         .executableTarget(
             name: "TraceOnApp",
             dependencies: ["TraceOnKit"]
+        ),
+        .executableTarget(
+            name: "MMBench",
+            dependencies: [.product(name: "MLX", package: "mlx-swift"), .product(name: "MLXFast", package: "mlx-swift"), .product(name: "MLXRandom", package: "mlx-swift")]
         ),
         .executableTarget(
             name: "TraceOnCheck",

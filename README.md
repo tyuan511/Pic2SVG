@@ -1,126 +1,149 @@
+<div align="center">
+
 # TraceOn
 
-**把图片重绘为结构化、可编辑 SVG 的 macOS 原生客户端** —— 基于 [baidu/Unlimited-SVG](https://github.com/baidu/Unlimited-SVG)（3.3B MoE，每 token 激活 0.5B），推理内核用 **纯 Swift + MLX（Metal）** 实现，不依赖 Python / PyTorch。
+*Native macOS image vectorization client powered by Baidu Unlimited-SVG — pure Swift + MLX on Apple Silicon, no Python required.*
 
-- 图表、流程图、界面截图、线稿、Logo → 分组的 `<g id="…">` + `<path>` / `<text>` SVG，带 OCR 文字
-- 全程本地，Apple Silicon GPU 原生加速，流式预览边生成边渲染
-- 官方 checkpoint 直接加载（无需离线转换），MIT 许可
+[![Platform](https://img.shields.io/badge/macOS-15%2B_Apple_Silicon-000000?style=flat-square&logo=apple&logoColor=white)](Package.swift)
+[![Swift](https://img.shields.io/badge/Swift-5.10-F05138?style=flat-square&logo=swift&logoColor=white)](Package.swift)
+[![Engine](https://img.shields.io/badge/Engine-MLX_Metal-2563eb?style=flat-square)](https://github.com/ml-explore/mlx-swift)
+[![Model](https://img.shields.io/badge/Model-Unlimited--SVG_(MIT)-7c3aed?style=flat-square)](https://github.com/baidu/Unlimited-SVG)
+[![License](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)](LICENSE)
 
-![architecture](docs/architecture.svg)
+**English** · [简体中文 (图片矢量化指南)](README_ZH.md)
 
-## 性能（Apple M2 · 16 GB · Release）
+[Features](#features) • [Screenshots](#screenshots) • [Quick Start](#quick-start) • [Architecture](#architecture) • [Benchmarks](#benchmarks)
 
-| 精度 | 模型加载 | 视觉编码 | Prefill | 解码 | 峰值统一内存 |
-|---|---|---|---|---|---|
-| BF16 | 2.5–5 s | 5.5 s | 1.6 s | 45–58 tok/s | ~8.2 GB |
-| **INT8（默认）** | 1.9 s（缓存后） | 5.5 s | 1.7 s | **93–102 tok/s** | ~5–6 GB |
+</div>
 
-INT8 首次使用时把语言模型 + LM 头量化并缓存到模型目录下的 `traceon-int8/`（约 3.7 GB，一次性约 10 s），之后直接加载；视觉编码器始终为 BF16。M1/M2 16 GB 可跑，24 GB 以上更从容。BF16 解码速度与参考 MLX 实现（Python）持平。
+---
 
-### 与参考实现的数值对齐
+**TraceOn** turns diagrams, flowcharts, UI screenshots, line art, and logos into **structured, layered, editable SVG** completely locally on Apple Silicon. Built on [baidu/Unlimited-SVG](https://github.com/baidu/Unlimited-SVG) (3.3B MoE, 0.5B activated per token) with an independent **pure Swift + MLX (Metal)** inference kernel — zero Python or PyTorch runtime dependencies.
 
-在逐层对拍（像素 → SAM 12 层 → CLIP 24 层 → 语言模型 12 层 → logits）中，视觉特征余弦 0.9991、首步 logits 余弦 0.998、top-1 token 一致（127993），两张测试图的生成 token 数（266 / 417）与参考完全相同。
+Instead of producing a flat soup of traced paths, TraceOn preserves semantic `<g id="…">` groups, crisp `<path>` geometry, and OCR-extracted `<text>` elements (`data-ocr`) that you can inspect, edit, and export directly.
 
-## 安装
+<div align="center">
+  <img src="docs/images/ui-vector-layers.png" alt="TraceOn macOS app showing a vectorized cloud architecture diagram with 162 interactive SVG layers and quick-edit bar" width="900" />
+  <br><sub>Vectorized 15-node cloud architecture diagram (4,296 tokens, 162 DOM layers) with interactive bounding box, quick-edit bar, and layer tree.</sub>
+</div>
 
-### 方式一：直接用 .app
+## Features
+
+- **100% Local Image-to-SVG Vectorization** — Runs natively on Apple Silicon GPUs via MLX (Metal). No cloud uploads, no Python environment, and no PyTorch dependencies.
+- **Interactive Vector Canvas** — Live streaming WebKit preview while decoding, pan/zoom (`⌘+` / `⌘-` / `⌘0`), checkerboard/light/dark artboards, hover and selection bounding boxes, and direct drag-to-move elements.
+- **Layer Tree & Quick-Edit Bar** — Browse and search the SVG DOM hierarchy in the right Layers drawer (`⌘⌥L`), toggle visibility, delete elements, or edit fill colors, `<text>` content, and font sizes inline with undo/redo (`⌘Z` / `⌘⇧Z`).
+- **A/B Visual Comparison** — Switch to **Compare** mode for a draggable split-wipe slider or adjustable onion-skin overlay against the original raster image.
+- **Live SVG XML Editor** — Built-in monospaced **Code** view with real-time XML validation and one-click apply back to the canvas.
+- **Built-in Model Manager & Multi-Format Export** — Downloads pre-quantized `4-bit` (~2.71 GB) or `8-bit` (~3.92 GB) MLX weights with resume support (`hf-mirror.com` or `huggingface.co`), or loads an official `baidu/Unlimited-SVG` checkpoint (`INT4` / `INT8` / `BF16`). Export as `.svg`, clipboard XML, or `1×` / `2×` / `3×` PNG.
+
+> [!NOTE]
+> Unlimited-SVG excels at **diagrams, flowcharts, system architectures, UI screenshots, line art, logos, and labeled graphics**. Natural photographs are outside the model's target domain.
+
+## Screenshots
+
+<div align="center">
+
+| Split-Wipe A/B Comparison | Live SVG XML Code Editor |
+| :---: | :---: |
+| <img src="docs/images/ui-compare-split.png" alt="Split-wipe comparison between original raster PNG and vectorized SVG" /> | <img src="docs/images/ui-code-editor.png" alt="Built-in SVG XML code editor with live validation" /> |
+| **Original PNG vs. Vectorized SVG** (split slider & overlay modes) | **Structured XML Editor** (`<g>`, `<path>`, and `data-ocr` `<text>`) |
+
+</div>
+
+<details>
+<summary>More screenshots: Welcome & Drag-and-Drop view</summary>
+<br>
+<div align="center">
+  <img src="docs/images/ui-welcome.png" alt="TraceOn welcome screen with drag-and-drop and recent history cards" width="840" />
+</div>
+</details>
+
+## Quick Start
+
+### Requirements
+
+- Mac with **Apple Silicon** (M1 / M2 / M3 / M4 or newer, Metal GPU)
+- **macOS 15.0+**
+- **16 GB+ unified memory** recommended for `8-bit` / `INT8` (`4-bit` works on 8 GB Macs)
+
+### Build the macOS App
 
 ```sh
 git clone https://github.com/you/traceon && cd traceon
-./build-app.sh            # 产物在 dist/TraceOn.app
+./build-app.sh            # Builds dist/TraceOn.app
 open dist/TraceOn.app
 ```
 
-首次启动会提示下载权重（约 6.7 GB，Hugging Face 或 ModelScope 镜像，支持断点续传）。也可以在「模型」菜单里指向一个已有的 checkpoint 目录（包含 `model-00001-of-000001.safetensors`、`tokenizer.json`、`tokenizer_config.json`、`config.json`）。需要 macOS 14+ 与 Apple Silicon。
+On first launch, open the model menu in the top-right toolbar (or **Settings**) to download the recommended pre-quantized MLX model (`4-bit` on `< 16 GB` Macs, `8-bit` on `>= 16 GB` Macs), or point TraceOn to an existing local `baidu/Unlimited-SVG` checkpoint directory.
 
-命令行默认 BF16，加 `--int8` 启用 INT8（同样会生成并复用缓存）。
+> [!TIP]
+> You can drag & drop PNG, JPG, WebP, HEIC, or existing `.svg` files onto the window, paste from the clipboard (`⌘⇧V`), or open files directly from Finder with TraceOn.
 
-### 方式二：命令行
+### Use the CLI (`svgtrace`)
 
 ```sh
 swift build -c release --product svgtrace
-.build/release/svgtrace 图片.png --model /path/to/baidu-Unlimited-SVG --out out --stream
+.build/release/svgtrace examples/chart.png --model /path/to/Unlimited-SVG --out output --int8 --stream
 ```
 
-`--stream` 实时打印生成的 SVG 文本，`--max-tokens N` 限制生成长度。
+CLI flags:
 
-## 使用
+- `--model <dir>` — Path to a local `baidu/Unlimited-SVG` or pre-quantized MLX directory (default: `DL`)
+- `--out <dir>` — Output directory for `output.svg` and `raw.txt` (default: `output`)
+- `--int8` / `--int4e` — Enable INT8 or 4-bit expert quantization (with automatic on-disk cache; defaults to `bf16`)
+- `--max-tokens <N>` — Override maximum generated tokens
+- `--no-stream` — Disable token-by-token stdout streaming
 
-- 拖入 / 粘贴（⌘V）/ 打开（⌘O），或在 Finder 里用 TraceOn 打开图片（会自动开始转换）
-- 右侧 WebKit 实时预览流式 SVG；完成后「复制」或「保存」
-- 「停止」可随时中断；效果不理想时可重试（⌘⏎）
+## Architecture
 
-### 界面
-
-原生 Liquid Glass（macOS 26+，低版本自动回退为毛玻璃材质）：
-
-- 动态极光网格渐变背景，供玻璃表面折射
-- 左右两张 `glassEffect` 卡片；编码时图片上有流光扫过，生成时预览卡边框有旋转色光
-- 底部控制岛：状态 · token 计数 · 主按钮通过 `glassEffectUnion` 融为一体，token 数字滚动、状态符号呼吸/弹跳
-- 原生玻璃工具栏：打开 · 精度切换 · 模型状态 · 设置
-
-**效果最好的图片类型**：图表、示意图、流程图、UI 截图、架构图、线稿、Logo、带文字的标签。自然照片不是目标场景（模型本身的限制）。
-
-## 架构
+TraceOn implements the entire `baidu/Unlimited-SVG` multimodal pipeline in Swift (`TraceOnKit`) using `mlx-swift`:
 
 ```mermaid
 flowchart LR
-    IMG[PNG / JPG] --> PRE[预处理<br/>EXIF · 白底合成 · Pillow-BICUBIC 2048² 灰底居中 · [-1,1]]
-    PRE --> SAM[SAM ViT-B<br/>128×128 patch · 窗口/全局注意力 · 32×32×1024]
-    SAM --> CLIP[DeepCLIP-L<br/>CLS + 1024 patch · 24 层]
-    CLIP --> PROJ[Projector<br/>concat → Linear 2048→1280 · 2D tile tag]
-    PROJ --> LM[DeepseekV2 MoE 解码器<br/>12 层 · 64 专家取 6 · 2 共享]
-    LM --> SVG[流式 SVG<br/>EOS / &lt;/svg&gt; 停止]
+    IMG[PNG / JPG / WebP] --> PRE[Preprocess<br/>EXIF · 2048² Bicubic · -1..1]
+    PRE --> SAM[SAM ViT-B<br/>Window + Global Attention]
+    SAM --> CLIP[DeepCLIP-L<br/>24 Layers · 1024+1 Tokens]
+    CLIP --> PROJ[Projector<br/>2048 → 1280 · 2D Tile Tag]
+    PROJ --> LM[DeepSeek-V2 MoE<br/>12 Layers · 64 Experts Top-6]
+    LM --> SVG[Streaming SVG<br/>WebKit Preview + DOM Tree]
 ```
 
-```
+```text
 Sources/
-  TraceOnKit/        推理内核（Swift Package 库）
-    Config.swift         模型结构常量
-    ImagePreprocess.swift 官方预处理流水线的像素级复刻
-    Bicubic.swift        Pillow 兼容的双三次重采样 + MLX 位置编码插值
-    SAM.swift            DeepEncoder 的 SAM 分支（窗口注意力 + 分解相对位置）
-    DeepCLIP.swift       DeepEncoder 的 CLIP 分支
-    Language.swift       DeepseekV2 MoE 语言模型 + KV cache（gatherMM 专家路由）
-    Model.swift          组装 + 官方 checkpoint 在线重映射
-    Tokenizer.swift      HF tokenizer（swift-transformers）+ 增量解码
-    Generate.swift       流式贪心解码（GPU/CPU 流水线）
-    SVGExtract.swift     SVG 抽取与 XML 校验
-  TraceOnApp/        SwiftUI macOS 客户端
-  TraceOnCLI/        svgtrace 命令行
-  TraceOnCheck/      校验工具（tokenizer / 权重重映射 / 对拍 dump）
+  TraceOnKit/     Pure-Swift MLX inference kernel (SAM, DeepCLIP, DeepSeek-V2 MoE, Bicubic, SVGExtract)
+  TraceOnApp/     Native SwiftUI + WebKit macOS desktop app (canvas, layers, compare, code editor, downloader)
+  TraceOnCLI/     `svgtrace` command-line tool
+  TraceOnCheck/   Numerical parity & layer-by-layer verification against Python MLX
 ```
 
-### 实现要点
+Key implementation details:
 
-- **权重在线重映射**：官方 safetensors 的 64 个专家矩阵在加载时堆叠为 `(64, out, in)` 张量，4-D 卷积权重转为 NHWC，无需离线转换步骤
-- **像素级预处理对齐**：Pillow BICUBIC 的核函数、uint8 裁剪取整、放大不加宽核；CoreGraphics 用图像自带色彩空间避免色彩匹配。与参考实现的像素 MAE 为 1.9e-5
-- **MoE 路由**：prefill 时按专家 ID 排序后 `gatherMM`（访存合并），解码时走无序路径；首步 logits 与参考对齐
-- **流水线解码**：下一步的 GPU 计算在消费当前 token 之前排队（`asyncEval`），GPU 不空转
-- **INT8 量化**：语言模型线性层 / 嵌入 / 专家栈按 64 组仿射量化，专家逐个量化后再堆叠避免 BF16 全量物化；转换结果缓存为 safetensors，之后加载不持有 BF16 副本
-- **参考实现对拍**：`TraceOnCheck` 工具可导出视觉特征与首步 logits（.npy），用于与 Python MLX 参考实现逐层比对
-- **SAM 全局注意力**：16384 token 的相对位置偏置按 1024 查询分块，控制峰值显存
+- **On-the-fly checkpoint remapping**: Loads official `baidu/Unlimited-SVG` safetensors directly by stacking the 64 MoE expert matrices and converting 4-D convolutions to NHWC at load time, with optional one-time cached `INT8` quantization.
+- **Pixel-exact preprocessing**: Matches Pillow's `BICUBIC` resampling kernel and uint8 rounding (`1.9e-5` pixel MAE vs. reference).
+- **Pipelined MoE decoding**: Queues the next GPU step with `asyncEval` while consuming the current token and uses sorted `gatherMM` during prefill.
+- **Memory-bounded SAM attention**: Chunks 16,384-token global attention relative position bias in 1,024-query blocks to keep peak unified memory low.
 
-## 与上游的关系
+## Benchmarks
 
-- 模型：`baidu/Unlimited-SVG`（MIT），本仓库不包含权重
-- 架构与预处理规格参考了 MIT 许可的参考实现 [cjyhjy/unlimited-svg-apple-silicon](https://github.com/cjyhjy/unlimited-svg-apple-silicon)，并以它作为数值对拍基准；全部 Swift 代码为独立实现
-- 依赖：[ml-explore/mlx-swift](https://github.com/ml-explore/mlx-swift)、[huggingface/swift-transformers](https://github.com/huggingface/swift-transformers)
+Measured back-to-back on **Apple M2 (16 GB)** using `examples/chart.png` (417 tokens; full methodology in [docs/BENCHMARK.md](docs/BENCHMARK.md)):
 
-## 已知限制
+| Implementation | Model Load | Vision Encode | Prefill | Decode | Total Time | Peak Memory |
+|---|---:|---:|---:|---:|---:|---:|
+| Official PyTorch · MPS · BF16 | — | 14.3 s | 8.2 s | 27.7 tok/s | 37.6 s | ~8.8 GiB |
+| Official PyTorch · CPU · BF16 † | — | 270.0 s | 25.0 s | 19.5 tok/s | 309.0 s | — |
+| Reference Python MLX · BF16 | — | 5.5 s | 1.6 s | 54.9 tok/s | 14.7 s | 7.3 GiB |
+| Reference Python MLX · INT8 | — | 5.6 s | 1.4 s | 92–104 tok/s | 11.5 s | 4.6 GiB |
+| **TraceOnKit (Swift) · BF16** | 2.5–5.0 s | 5.2–5.8 s | 1.6 s | 46–60 tok/s | 13–15 s | ~8.2 GB |
+| **TraceOnKit (Swift) · INT8** | **1.9 s** (cached) | 5.0–5.2 s | 1.7 s | **95–102 tok/s** | **~11 s** | **~5–6 GB** |
 
-- 仅 Apple Silicon（需要 Metal）；macOS 14+
-- 自然照片效果差（SSIM 0.36），这是模型能力边界
-- 长输出偶尔重复循环不闭合；客户端会提示未闭合并建议重试
-- INT8 相比 BF16 偶有路径分叉（仍为合法 SVG），追求与官方完全一致时切回 BF16
+- **vs. Official PyTorch on Mac**: 2.6× faster vision encoding, 5× faster prefill, and 2× faster decoding over MPS (~30× end-to-end over CPU).
+- **INT8 Quantization**: ~2× decode throughput (`95–102 tok/s`) and lower peak memory (`~5–6 GB` vs. `~8.2 GB` in BF16), making 16 GB Macs comfortable. First-run on-disk INT8 cache creation takes ~10 s (~3.7 GB).
+- **Per-image Time Breakdown (INT8)**: Vision encoding (~45%, compute-bound across four 16,384-token global attention blocks), decoding (~35%), and prefill (~15%).
 
-## 路线图
+<sub>† Measured on `examples/testdata.png` (257 tokens). On the 15-node cloud architecture diagram shown above (`Xylolabs/Unlimited-SVG-MLX-8bit`), `svgtrace` completed on M2 in 2.0 s load + 4.99 s vision encode + 1.77 s prefill + 4,296 tokens at 74.6 tok/s.</sub>
 
-- [x] INT8 量化（解码 ~2×，内存减半）
-- [ ] 批量队列 / Finder 快速操作
-- [ ] PNG / PDF 导出
-- [ ] 按图片类型自动调节温度的重试策略
+## Attribution & Dependencies
 
-## 许可
-
-MIT。模型权重为 baidu/Unlimited-SVG 的 MIT 许可。
+- **Model**: [baidu/Unlimited-SVG](https://github.com/baidu/Unlimited-SVG) (MIT) — Baidu ERNIE Multimodal Team (`3.34B` MoE built on DeepSeek-OCR & DeepSeek-V2)
+- **Numerical & Architecture Reference**: [cjyhjy/unlimited-svg-apple-silicon](https://github.com/cjyhjy/unlimited-svg-apple-silicon) (MIT)
+- **Core Libraries**: [ml-explore/mlx-swift](https://github.com/ml-explore/mlx-swift) · [huggingface/swift-transformers](https://github.com/huggingface/swift-transformers)
