@@ -28,16 +28,26 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-swift build -c release --product TraceOnApp
+swift build --build-system swiftbuild -c release --product TraceOnApp
+BIN_DIR="$(swift build --build-system swiftbuild -c release --show-bin-path)"
+
+METAL_BUNDLE="$BIN_DIR/mlx-swift_Cmlx.bundle"
+if [ ! -d "$METAL_BUNDLE" ]; then
+    METAL_BUNDLE="$(find .build -name "mlx-swift_Cmlx.bundle" -type d | head -n 1)"
+fi
+if [ -z "$METAL_BUNDLE" ] || [ ! -d "$METAL_BUNDLE" ]; then
+    echo "error: mlx-swift_Cmlx.bundle not found under $BIN_DIR or .build" >&2
+    exit 1
+fi
 
 APP=dist/TraceOn.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/TraceOnApp "$APP/Contents/MacOS/TraceOn"
+cp "$BIN_DIR/TraceOnApp" "$APP/Contents/MacOS/TraceOn"
 strip -x "$APP/Contents/MacOS/TraceOn"
 cp Resources/Info.plist "$APP/Contents/"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/"
-cp -R .build/release/mlx-swift_Cmlx.bundle "$APP/Contents/Resources/"   # Metal shaders
+cp -R "$METAL_BUNDLE" "$APP/Contents/Resources/mlx-swift_Cmlx.bundle"   # Metal shaders
 
 if [ -n "${SIGN_IDENTITY:-}" ]; then
     codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
