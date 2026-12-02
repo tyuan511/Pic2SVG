@@ -29,7 +29,7 @@ final class ConverterViewModel: ObservableObject {
     // Document & workspace state
     @Published var phase: AppPhase = .idle
     @Published var currentRecordID: UUID?
-    @Published var documentTitle: String = "未命名"
+    @Published var documentTitle: String = L10n.s("未命名", "Untitled")
     @Published var imageURL: URL?
     @Published var imageThumbnail: NSImage?
     @Published var sourceImageDataURL: String?
@@ -113,6 +113,22 @@ final class ConverterViewModel: ObservableObject {
         svgDoc.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+
+        L10n.shared.$preference
+            .dropFirst()
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if self.documentTitle == "未命名" || self.documentTitle == "Untitled" {
+                        self.documentTitle = L10n.s("未命名", "Untitled")
+                    } else if self.documentTitle == "剪贴板 SVG" || self.documentTitle == "Clipboard SVG" {
+                        self.documentTitle = L10n.s("剪贴板 SVG", "Clipboard SVG")
+                    }
+                    self.refreshModelStatus()
+                    self.objectWillChange.send()
+                }
+            }
+            .store(in: &cancellables)
     }
 
     // MARK: - Computed properties for canvas
@@ -167,8 +183,8 @@ final class ConverterViewModel: ObservableObject {
         isLegacyModel = info.missing.isEmpty && info.fixedPrecision == nil
         if !info.missing.isEmpty {
             modelStatus = modelDirectory == recommendedModel.directory
-                ? "模型未下载"
-                : "缺少 " + info.missing.joined(separator: "、")
+                ? L10n.s("模型未下载", "Model missing")
+                : L10n.s("缺少 ", "Missing ") + info.missing.joined(separator: L10n.s("、", ", "))
         } else if let fixed = info.fixedPrecision {
             let bits = fixed == .int4experts ? 4 : 8
             modelStatus = String(format: "MLX %d-bit", bits)
@@ -177,7 +193,7 @@ final class ConverterViewModel: ObservableObject {
         } else {
             let cache = UnlimitedSVGModel.cacheState(for: modelDirectory, precision: legacyPrecision)
             let name = legacyPrecision == .int4experts ? "INT4" : "INT8"
-            modelStatus = cache.exists ? "\(name) 就绪" : "\(name) 待转换"
+            modelStatus = cache.exists ? L10n.s("\(name) 就绪", "\(name) Ready") : L10n.s("\(name) 待转换", "\(name) Pending")
         }
     }
 
@@ -196,12 +212,12 @@ final class ConverterViewModel: ObservableObject {
 
     func loadSVGFile(_ url: URL) {
         guard let raw = try? String(contentsOf: url, encoding: .utf8) else {
-            lastError = "无法读取 SVG 文件：\(url.lastPathComponent)"
+            lastError = L10n.s("无法读取 SVG 文件：\(url.lastPathComponent)", "Unable to read SVG file: \(url.lastPathComponent)")
             return
         }
         let extracted = SVGExtract.extract(from: raw) ?? raw
         guard svgDoc.load(svgString: extracted, resetHistory: true) else {
-            lastError = "文件不是有效的 SVG 文档：\(url.lastPathComponent)"
+            lastError = L10n.s("文件不是有效的 SVG 文档：\(url.lastPathComponent)", "Not a valid SVG document: \(url.lastPathComponent)")
             return
         }
         imageURL = nil
@@ -228,7 +244,7 @@ final class ConverterViewModel: ObservableObject {
 
     func loadImage(_ url: URL) {
         guard let image = NSImage(contentsOf: url) else {
-            lastError = "无法读取图片：\(url.lastPathComponent)"
+            lastError = L10n.s("无法读取图片：\(url.lastPathComponent)", "Unable to read image: \(url.lastPathComponent)")
             return
         }
         imageURL = url
@@ -247,7 +263,7 @@ final class ConverterViewModel: ObservableObject {
     func openHistoryRecord(_ record: HistoryRecord) {
         guard !isBusy else { return }
         guard let svg = history.loadSVG(for: record) else {
-            lastError = "无法读取历史记录的 SVG 文件"
+            lastError = L10n.s("无法读取历史记录的 SVG 文件", "Unable to load SVG file from history")
             return
         }
         _ = svgDoc.load(svgString: svg, resetHistory: true)
@@ -288,7 +304,7 @@ final class ConverterViewModel: ObservableObject {
 
     func pasteFromClipboard() {
         if !paste(NSPasteboard.general) {
-            lastError = "剪贴板里没有图片或 SVG 代码"
+            lastError = L10n.s("剪贴板里没有图片或 SVG 代码", "Clipboard does not contain an image or SVG code")
         }
     }
 
@@ -299,7 +315,7 @@ final class ConverterViewModel: ObservableObject {
             try data.write(to: tmp)
             loadImage(tmp)
         } catch {
-            lastError = "无法保存拖入的图片: \(error.localizedDescription)"
+            lastError = L10n.s("无法保存拖入的图片: \(error.localizedDescription)", "Failed to save dropped image: \(error.localizedDescription)")
         }
     }
 
@@ -320,7 +336,7 @@ final class ConverterViewModel: ObservableObject {
                 imageURL = nil
                 imageThumbnail = nil
                 sourceImageDataURL = nil
-                documentTitle = "剪贴板 SVG"
+                documentTitle = L10n.s("剪贴板 SVG", "Clipboard SVG")
                 svgText = svgDoc.cleanSVG
                 rawText = extracted
                 phase = .ready
@@ -437,7 +453,10 @@ final class ConverterViewModel: ObservableObject {
                             )
                             self.currentRecordID = rec.id
                         } else {
-                            self.phase = .failed("模型输出了 \(self.rawText.count) 字符但未闭合 SVG。图表类图片效果最好，可重试一次。")
+                            self.phase = .failed(L10n.s(
+                                "模型输出了 \(self.rawText.count) 字符但未闭合 SVG。图表类图片效果最好，可重试一次。",
+                                "Model produced \(self.rawText.count) characters without closing </svg>. Diagrams and charts work best; try again."
+                            ))
                         }
                     case .failed(let message):
                         self.phase = .failed(message)
@@ -491,7 +510,7 @@ final class ConverterViewModel: ObservableObject {
         }
         generator = nil
         loadedFrom = nil
-        phase = .loadingModel("正在加载模型权重…")
+        phase = .loadingModel(L10n.s("正在加载模型权重…", "Loading model weights…"))
         let dir = modelDirectory
         let prec = legacyPrecision
         let gen = try await Task.detached(priority: .userInitiated) { () -> SVGGenerator in
@@ -543,7 +562,7 @@ final class ConverterViewModel: ObservableObject {
             height: svgDoc.canvasHeight,
             scale: scale
         ) else {
-            lastError = "导出 PNG 失败，请先切换到矢量视图后再试。"
+            lastError = L10n.s("导出 PNG 失败，请先切换到矢量视图后再试。", "Failed to export PNG. Switch to Result view and try again.")
             return
         }
         let panel = NSSavePanel()
