@@ -108,14 +108,21 @@ public enum ImagePreprocess {
 
         let iw = cg.width, ih = cg.height
         // Draw in stored orientation, RGBA8. Row 0 of the buffer = top scanline.
-        // Use the image's own color space so CoreGraphics does not color-match
-        // (the reference pipeline's PIL decode keeps raw values).
+        // Keep the image's own RGB color space so CoreGraphics does not color-match
+        // (matching PIL raw decode), but fall back to sRGB for non-RGB images
+        // (grayscale, CMYK, indexed) so RGBA CGContext creation never fails.
+        let colorSpace: CGColorSpace
+        if let cs = cg.colorSpace, cs.model == .rgb {
+            colorSpace = cs
+        } else {
+            colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        }
         var raw = [UInt8](repeating: 0, count: iw * ih * 4)
         raw.withUnsafeMutableBytes { ptr in
             guard let ctx = CGContext(
                 data: ptr.baseAddress, width: iw, height: ih,
                 bitsPerComponent: 8, bytesPerRow: iw * 4,
-                space: cg.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
+                space: colorSpace,
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ) else { return }
             ctx.interpolationQuality = .none

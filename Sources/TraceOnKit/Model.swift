@@ -111,12 +111,9 @@ public final class UnlimitedSVGModel {
         return out
     }
 
-    /// Use FP16 vision weights on 24 GiB+ Macs (where extra wired memory has no
-    /// swap pressure); stay zero-copy BF16 mmap on 16 GiB Macs so prefill/decode
-    /// keep full memory headroom.
-    public static var defaultVisionDType: DType {
-        ProcessInfo.processInfo.physicalMemory >= 24 * 1024 * 1024 * 1024 ? .float16 : .bfloat16
-    }
+    /// Keep vision weights in BF16 to match the official checkpoint and avoid
+    /// FP16 dynamic-range overflow in SAM/CLIP attention and normalization.
+    public static var defaultVisionDType: DType { .bfloat16 }
 
     public static func load(modelDir: URL, dtype: DType = .bfloat16,
                             visionDType: DType = UnlimitedSVGModel.defaultVisionDType,
@@ -127,12 +124,9 @@ public final class UnlimitedSVGModel {
         if let mlxPrecision = try prequantizedPrecision(modelDir: modelDir) {
             let rawArrays = try loadMLXWeightFiles(modelDir: modelDir, fallback: fallback,
                                                    precision: mlxPrecision, progress: progress)
-            var arrays = try remapMLXWeights(rawArrays, quantizedExpertBits: mlxPrecision == .bf16 ? nil : mlxPrecision.expertBits)
-            if mlxPrecision == .bf16 {
-                arrays = castVisionWeights(arrays, to: visionDType)
-            }
-            return modelFromQuantizedWeights(arrays, dtype: dtype, visionDType: visionDType,
-                                             precision: mlxPrecision, progress: progress)
+            let arrays = try remapMLXWeights(rawArrays, quantizedExpertBits: mlxPrecision == .bf16 ? nil : mlxPrecision.expertBits)
+            return modelFromWeights(arrays, dtype: dtype, visionDType: visionDType,
+                                    precision: mlxPrecision, progress: progress)
         }
 
         let shard = FileManager.default.fileExists(atPath: primary.path) ? primary : fallback
@@ -218,24 +212,24 @@ public final class UnlimitedSVGModel {
             _ = try? FileManager.default.replaceItemAt(cacheFile, withItemAt: tmp)
             MLX.Memory.clearCache()
             if visionDType != .bfloat16 {
-                return modelFromQuantizedWeights(try MLX.loadArrays(url: cacheFile), dtype: dtype,
-                                                 visionDType: visionDType, precision: precision, progress: progress)
+                return modelFromWeights(try MLX.loadArrays(url: cacheFile), dtype: dtype,
+                                        visionDType: visionDType, precision: precision, progress: progress)
             }
             return model
         }
         progress?("读取量化缓存 (\(precision == .int4experts ? "约 3 GB" : "约 4.6 GB"))…")
         let arrays = try MLX.loadArrays(url: cacheFile)
-        return modelFromQuantizedWeights(arrays, dtype: dtype, visionDType: visionDType,
-                                         precision: precision, progress: progress)
+        return modelFromWeights(arrays, dtype: dtype, visionDType: visionDType,
+                                precision: precision, progress: progress)
     }
 
-    private static func modelFromQuantizedWeights(_ arrays: [String: MLXArray], dtype: DType,
-                                                   visionDType: DType,
-                                                   precision: Precision,
-                                                   progress: ((String) -> Void)?) -> UnlimitedSVGModel {
+    private static func modelFromWeights(_ arrays: [String: MLXArray], dtype: DType,
+                                         visionDType: DType,
+                                         precision: Precision,
+                                         progress: ((String) -> Void)?) -> UnlimitedSVGModel {
         var typed = castVisionWeights(arrays, to: visionDType)
         let bag = WeightBag(typed)
-        bag.quantizeLanguage = true
+        bag.quantizeLanguage = precision.quantizesLanguage
         bag.expertBits = precision.expertBits
         progress?("构建模型…")
         let model = UnlimitedSVGModel(bag: bag, dtype: dtype, visionDType: visionDType)

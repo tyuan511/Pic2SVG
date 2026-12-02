@@ -6,6 +6,8 @@
 
 import Foundation
 import MLX
+import MLXNN
+import MLXRandom
 
 public enum GenerationStopReason: String, Sendable {
     case eos
@@ -46,6 +48,10 @@ public final class SVGGenerator {
     let tokenizer: TraceOnTokenizer
     let caches: [KVCache]
     public var maxTokens: Int = SVGModelConfig.defaultMaxTokens
+    /// Sampling temperature; 0 = deterministic greedy argmax (default).
+    public var temperature: Float = 0.0
+    /// Nucleus sampling threshold when `temperature > 0` (1.0 disables top-p filtering).
+    public var topP: Float = 0.95
     public var stopRequested = false
     /// Overlap the next GPU step with host-side token consumption.
     public var pipeline = true
@@ -59,6 +65,24 @@ public final class SVGGenerator {
     public func reset() {
         for c in caches { c.reset() }
         stopRequested = false
+    }
+
+    private func sampleToken(from logits: MLXArray) -> MLXArray {
+        guard temperature > 0 else {
+            return logits.argMax()
+        }
+        let scaled = logits.asType(.float32) / temperature
+        if topP > 0 && topP < 1 {
+            let sortedIdx = MLX.argSort(-scaled)
+            let sortedLogits = MLX.take(scaled, sortedIdx)
+            let sortedProbs = softmax(sortedLogits, axis: -1)
+            let cumProbs = MLX.cumsum(sortedProbs, axis: -1)
+            let shiftedCum = cumProbs - sortedProbs
+            let masked = MLX.where(shiftedCum .< topP, sortedLogits, MLXArray(-Float.infinity))
+            let sampledPos = MLXRandom.categorical(masked)
+            return sortedIdx[sampledPos]
+        }
+        return MLXRandom.categorical(scaled)
     }
 
     /// Run generation for one image, delivering events through `onEvent` (called
@@ -84,14 +108,14 @@ public final class SVGGenerator {
         let t1 = Date()
         let ids = tokenizer.promptIds()
         let logits = model.prefill(ids: ids, features: feats, caches: caches)
-        var token = Int32(logits.argMax().item(Int32.self))
+        var token = Int32(sampleToken(from: logits).item(Int32.self))
         MLX.eval(token)
         stats.firstTokenSeconds = Date().timeIntervalSince(t0)
         stats.prefillSeconds = Date().timeIntervalSince(t1)
 
-        // 3. Decode. Greedy, with optional pipelining: the next step is queued on
-        //    the GPU (chained on the pending token) before the current token is
-        //    consumed on the host, so the GPU never idles between steps.
+        // 3. Decode. Greedy (temperature == 0) or nucleus-sampled, with optional
+        //    pipelining: the next step is queued on the GPU (chained on the
+        //    pending token) before the current token is consumed on the host.
         let detok = tokenizer.detokenizer()
         let decodeStart = Date()
         var raw = ""
@@ -106,7 +130,7 @@ public final class SVGGenerator {
             var queued: MLXArray? = nil
             if pipeline && count < budget {
                 let input: MLXArray = pending ?? MLXArray(token)
-                let next = model.step(input, caches: caches).argMax()
+                let next = sampleToken(from: model.step(input, caches: caches))
                 MLX.asyncEval(next)
                 queued = next
             }
@@ -136,10 +160,11 @@ public final class SVGGenerator {
                 reason = .limit
                 break
             }
-            pending = queued
-            if !pipeline, let q = queued {
-                token = Int32(q.item(Int32.self))
-                pending = nil
+            if pipeline {
+                pending = queued
+            } else {
+                let next = sampleToken(from: model.step(MLXArray(token), caches: caches))
+                token = Int32(next.item(Int32.self))
             }
         }
         if pipeline { MLX.eval(token) }

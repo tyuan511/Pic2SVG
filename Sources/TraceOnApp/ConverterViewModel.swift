@@ -164,15 +164,16 @@ final class ConverterViewModel: ObservableObject {
     }
 
     var canConvert: Bool {
-        imageURL != nil && !(phase == .decoding || phase == .encoding || isLoadingPhase)
+        imageURL != nil && !isBusy
     }
 
-    private var isLoadingPhase: Bool {
+    var isLoadingPhase: Bool {
         if case .loadingModel = phase { return true }
         return false
     }
 
     var isBusy: Bool {
+        if case .loadingModel = phase { return true }
         if case .decoding = phase { return true }
         if case .encoding = phase { return true }
         return false
@@ -405,7 +406,7 @@ final class ConverterViewModel: ObservableObject {
     // MARK: - Generation
 
     func convert() {
-        guard let url = imageURL else { return }
+        guard canConvert, let url = imageURL else { return }
         let info = ModelStore.validate(directory: modelDirectory)
         if !info.missing.isEmpty {
             showDownloader = true
@@ -422,6 +423,11 @@ final class ConverterViewModel: ObservableObject {
         lastStats = nil
         lastError = nil
         canvasMode = .svg
+        if generator != nil && loadedFrom == modelDirectory {
+            phase = .encoding
+        } else {
+            phase = .loadingModel(L10n.s("正在加载模型权重…", "Loading model weights…"))
+        }
 
         worker = Task { [weak self] in
             guard let self else { return }
@@ -492,17 +498,21 @@ final class ConverterViewModel: ObservableObject {
                             )
                             self.currentRecordID = rec.id
                         } else {
-                            self.phase = .failed(L10n.s(
+                            let message = L10n.s(
                                 "模型输出了 \(self.rawText.count) 字符但未闭合 SVG。图表类图片效果最好，可重试一次。",
                                 "Model produced \(self.rawText.count) characters without closing </svg>. Diagrams and charts work best; try again."
-                            ))
+                            )
+                            self.phase = .failed(message)
+                            self.lastError = message
                         }
                     case .failed(let message):
                         self.phase = .failed(message)
+                        self.lastError = message
                     }
                 }
             } catch {
                 self.phase = .failed(error.localizedDescription)
+                self.lastError = error.localizedDescription
             }
         }
     }
@@ -552,9 +562,14 @@ final class ConverterViewModel: ObservableObject {
         phase = .loadingModel(L10n.s("正在加载模型权重…", "Loading model weights…"))
         let dir = modelDirectory
         let prec = legacyPrecision
-        let gen = try await Task.detached(priority: .userInitiated) { () -> SVGGenerator in
+        let gen = try await Task.detached(priority: .userInitiated) { [weak self] () -> SVGGenerator in
             MLX.Memory.cacheLimit = 512 * 1024 * 1024
-            let model = try UnlimitedSVGModel.load(modelDir: dir, precision: prec) { _ in }
+            let model = try UnlimitedSVGModel.load(modelDir: dir, precision: prec) { message in
+                Task { @MainActor [weak self] in
+                    guard let self, case .loadingModel = self.phase else { return }
+                    self.phase = .loadingModel(message)
+                }
+            }
             let tok = try TraceOnTokenizer(modelDir: dir)
             return SVGGenerator(model: model, tokenizer: tok)
         }.value

@@ -27,6 +27,8 @@ var args = Array(CommandLine.arguments.dropFirst())
 var modelDir = URL(fileURLWithPath: "DL")
 var outDir = URL(fileURLWithPath: "output")
 var maxTokens = SVGModelConfig.defaultMaxTokens
+var temperature: Float = 0.0
+var topP: Float = 0.95
 var precision = Precision.bf16
 var images: [String] = []
 var stream = true
@@ -37,6 +39,8 @@ while let arg = args.first {
     case "--model": modelDir = URL(fileURLWithPath: argValue(arg, &args))
     case "--out": outDir = URL(fileURLWithPath: argValue(arg, &args))
     case "--max-tokens": maxTokens = Int(argValue(arg, &args)) ?? maxTokens
+    case "--temperature": temperature = Float(argValue(arg, &args)) ?? temperature
+    case "--top-p": topP = Float(argValue(arg, &args)) ?? topP
     case "--no-stream": stream = false
     case "--int8": precision = .int8
     case "--int4e": precision = .int4experts
@@ -44,7 +48,7 @@ while let arg = args.first {
     }
 }
 guard !images.isEmpty else {
-    fail("用法: svgtrace <image...> --model <checkpoint-dir> [--out dir] [--max-tokens N] [--int8] [--no-stream]")
+    fail("用法: svgtrace <image...> --model <checkpoint-dir> [--out dir] [--max-tokens N] [--temperature T] [--top-p P] [--int8] [--no-stream]")
 }
 try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
@@ -60,6 +64,8 @@ log(String(format: "模型加载完成 %.1fs", Date().timeIntervalSince(t0)))
 
 let generator = SVGGenerator(model: model, tokenizer: tokenizer)
 generator.maxTokens = maxTokens
+generator.temperature = temperature
+generator.topP = topP
 
 for imagePath in images {
     let url = URL(fileURLWithPath: imagePath)

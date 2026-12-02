@@ -294,7 +294,10 @@ struct ContentView: View {
                 .controlSize(.small)
                 .scaleEffect(0.75)
 
-            if vm.phase == .encoding {
+            if case .loadingModel(let msg) = vm.phase {
+                Text(msg)
+                    .font(.system(size: 12, weight: .medium))
+            } else if vm.phase == .encoding {
                 Text(L10n.s("分析图片中…", "Analyzing image…"))
                     .font(.system(size: 12, weight: .medium))
             } else {
@@ -312,12 +315,14 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Divider().frame(height: 14)
+            if !vm.isLoadingPhase {
+                Divider().frame(height: 14)
 
-            Button(L10n.s("停止", "Stop")) { vm.stop() }
-                .buttonStyle(.plain)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.red)
+                Button(L10n.s("停止", "Stop")) { vm.stop() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.red)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
@@ -347,6 +352,7 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
+                .disabled(!vm.canConvert)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
@@ -624,12 +630,10 @@ private struct QuickElementEditBar: View {
             Divider().frame(height: 14)
 
             // Fill color quick picker
-            ColorPicker("", selection: Binding(
+            CircularColorPicker(selection: Binding(
                 get: { SVGColor.color(from: node.effectiveFill) ?? .black },
                 set: { doc.setFill(nodeID: node.id, hex: SVGColor.hex(from: $0)) }
-            ), supportsOpacity: false)
-            .labelsHidden()
-            .frame(width: 24)
+            ))
             .help(L10n.s("修改填充颜色", "Fill Color"))
 
             // Inline text edit if <text>
@@ -711,6 +715,105 @@ private struct QuickElementEditBar: View {
         .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
         .onAppear { textDraft = node.textContent ?? "" }
         .onChange(of: node.id) { textDraft = node.textContent ?? "" }
+    }
+}
+
+private struct CircularColorPicker: View {
+    @Binding var selection: Color
+    var size: CGFloat = 18
+    @State private var isHovered = false
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(selection)
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            Color.primary.opacity(isHovered ? 0.38 : 0.22),
+                            lineWidth: 1
+                        )
+                )
+                .shadow(color: .black.opacity(0.1), radius: 1, y: 0.5)
+
+            CircularColorWellOverlay(selection: $selection, size: size)
+                .clipShape(Circle())
+        }
+        .frame(width: size, height: size)
+        .scaleEffect(isHovered ? 1.06 : 1.0)
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+        .onHover { isHovered = $0 }
+        .contentShape(Circle())
+    }
+}
+
+private struct CircularColorWellOverlay: NSViewRepresentable {
+    @Binding var selection: Color
+    let size: CGFloat
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(selection: $selection)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let container = FixedSizeView(size: size)
+        container.clipsToBounds = true
+
+        let well = NSColorWell(style: .minimal)
+        well.supportsAlpha = false
+        well.color = NSColor(selection)
+        well.target = context.coordinator
+        well.action = #selector(Coordinator.colorChanged(_:))
+        well.alphaValue = 0.01
+        well.frame = NSRect(x: 0, y: 0, width: size, height: size)
+        well.autoresizingMask = [.width, .height]
+
+        container.addSubview(well)
+        context.coordinator.colorWell = well
+        return container
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.selection = $selection
+        guard let well = context.coordinator.colorWell else { return }
+        let targetHex = SVGColor.hex(from: selection)
+        let currentHex = SVGColor.hex(from: Color(nsColor: well.color))
+        if targetHex != currentHex {
+            context.coordinator.isUpdatingFromSwiftUI = true
+            well.color = NSColor(selection)
+            context.coordinator.isUpdatingFromSwiftUI = false
+        }
+    }
+
+    private final class FixedSizeView: NSView {
+        private let fixedSize: CGFloat
+
+        init(size: CGFloat) {
+            self.fixedSize = size
+            super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override var intrinsicContentSize: NSSize {
+            NSSize(width: fixedSize, height: fixedSize)
+        }
+    }
+
+    final class Coordinator: NSObject {
+        var selection: Binding<Color>
+        weak var colorWell: NSColorWell?
+        var isUpdatingFromSwiftUI = false
+
+        init(selection: Binding<Color>) {
+            self.selection = selection
+        }
+
+        @objc func colorChanged(_ sender: NSColorWell) {
+            guard !isUpdatingFromSwiftUI else { return }
+            selection.wrappedValue = Color(nsColor: sender.color)
+        }
     }
 }
 
