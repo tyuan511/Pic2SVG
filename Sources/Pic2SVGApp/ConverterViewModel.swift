@@ -18,6 +18,22 @@ enum AppPhase: Equatable {
     case failed(String)
 }
 
+enum InspectorTab: String, CaseIterable, Identifiable {
+    case layers
+    case inspector
+    case palette
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .layers: return L10n.s("图层", "Layers")
+        case .inspector: return L10n.s("属性", "Inspect")
+        case .palette: return L10n.s("配色", "Palette")
+        }
+    }
+}
+
 @MainActor
 final class ConverterViewModel: ObservableObject {
     // Sub-stores
@@ -41,6 +57,8 @@ final class ConverterViewModel: ObservableObject {
     @Published var canvasBackground: CanvasBackground = .checkerboard
     @Published var showHistory: Bool = false
     @Published var showLayers: Bool = true
+    @Published var inspectorTab: InspectorTab = .layers
+    @Published var focusTextRequestID: Int = 0
 
     // Generation state
     @Published var rawText = ""

@@ -62,10 +62,43 @@ struct Pic2SVGApp: App {
                     .keyboardShortcut("v", modifiers: [.command, .shift])
                 Button(L10n.s("复制当前 SVG", "Copy SVG")) { appDelegate.viewModel?.copySVG() }
                     .keyboardShortcut("c", modifiers: [.command, .shift])
-                Button(L10n.s("删除选中元素", "Delete Selected Element")) {
-                    if let id = appDelegate.viewModel?.svgDoc.selectedNodeID {
-                        appDelegate.viewModel?.svgDoc.deleteNode(nodeID: id)
+                Button(L10n.s("全选元素", "Select All Elements")) {
+                    if NSApp.keyWindow?.firstResponder is NSTextView {
+                        NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                    } else {
+                        appDelegate.viewModel?.svgDoc.selectAllTopLevel()
                     }
+                }
+                .keyboardShortcut("a", modifiers: .command)
+                Button(L10n.s("复制选中元素", "Duplicate Element")) {
+                    guard let doc = appDelegate.viewModel?.svgDoc, !doc.selectedNodeIDs.isEmpty else { return }
+                    doc.duplicateNodes(nodeIDs: doc.selectedNodeIDs)
+                }
+                .keyboardShortcut("d", modifiers: .command)
+                Button(L10n.s("打包成组", "Wrap in Group")) {
+                    guard let doc = appDelegate.viewModel?.svgDoc, !doc.selectedNodeIDs.isEmpty else { return }
+                    doc.groupNodes(nodeIDs: doc.selectedNodeIDs)
+                }
+                .keyboardShortcut("g", modifiers: .command)
+                Button(L10n.s("解散分组", "Ungroup")) {
+                    if let id = appDelegate.viewModel?.svgDoc.selectedNodeID {
+                        appDelegate.viewModel?.svgDoc.ungroup(nodeID: id)
+                    }
+                }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+                Button(L10n.s("上移一层", "Bring Forward")) {
+                    guard let doc = appDelegate.viewModel?.svgDoc, !doc.selectedNodeIDs.isEmpty else { return }
+                    doc.moveSiblings(nodeIDs: doc.selectedNodeIDs, delta: 1)
+                }
+                .keyboardShortcut("]", modifiers: .command)
+                Button(L10n.s("下移一层", "Send Backward")) {
+                    guard let doc = appDelegate.viewModel?.svgDoc, !doc.selectedNodeIDs.isEmpty else { return }
+                    doc.moveSiblings(nodeIDs: doc.selectedNodeIDs, delta: -1)
+                }
+                .keyboardShortcut("[", modifiers: .command)
+                Button(L10n.s("删除选中元素", "Delete Selected Element")) {
+                    guard let doc = appDelegate.viewModel?.svgDoc, !doc.selectedNodeIDs.isEmpty else { return }
+                    doc.deleteNodes(nodeIDs: doc.selectedNodeIDs)
                 }
                 .keyboardShortcut(.delete, modifiers: .command)
             }
@@ -130,6 +163,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ("重做", "Redo"),
             ("粘贴图片或 SVG", "Paste Image or SVG"),
             ("复制当前 SVG", "Copy SVG"),
+            ("全选元素", "Select All Elements"),
+            ("复制选中元素", "Duplicate Element"),
+            ("打包成组", "Wrap in Group"),
+            ("解散分组", "Ungroup"),
+            ("上移一层", "Bring Forward"),
+            ("下移一层", "Send Backward"),
             ("删除选中元素", "Delete Selected Element"),
             ("视图", "View"),
             ("转换为 SVG", "Vectorize to SVG"),

@@ -27,10 +27,14 @@ struct ContentView: View {
 
             if shouldShowLayersPanel {
                 Divider()
-                LayersDrawerView(doc: svgDoc) {
+                LayersDrawerView(
+                    doc: svgDoc,
+                    selectedTab: $vm.inspectorTab,
+                    onAlign: { mode in vm.canvasController.alignSelection(mode) }
+                ) {
                     withAnimation(.easeInOut(duration: 0.18)) { vm.showLayers = false }
                 }
-                .frame(width: 232)
+                .frame(width: 268)
                 .transition(.move(edge: .trailing))
             }
         }
@@ -108,11 +112,39 @@ struct ContentView: View {
                     background: vm.canvasBackground,
                     isDarkChrome: scheme == .dark,
                     selectedNodeID: svgDoc.selectedNodeID,
+                    selectedNodeIDs: svgDoc.selectedNodeIDs,
                     hoveredNodeID: svgDoc.hoveredNodeID,
                     controller: vm.canvasController,
                     onSelectNode: { id in svgDoc.selectedNodeID = id },
                     onHoverNode: { id in svgDoc.hoveredNodeID = id },
-                    onMoveNode: { id, dx, dy in svgDoc.translateNode(nodeID: id, deltaX: dx, deltaY: dy) }
+                    onMoveNode: { id, dx, dy in svgDoc.translateNode(nodeID: id, deltaX: dx, deltaY: dy) },
+                    onToggleSelectNode: { id in svgDoc.toggleSelection(nodeID: id) },
+                    onSetSelection: { ids, additive in svgDoc.setSelection(ids, additive: additive) },
+                    onBatchMove: { moves in svgDoc.applyBatchMoves(moves) },
+                    onMultiMove: { dx, dy in svgDoc.translateNodes(nodeIDs: svgDoc.selectedNodeIDs, deltaX: dx, deltaY: dy) },
+                    onTransformNode: { id, dx, dy, dScale, dRotate in
+                        svgDoc.applyTransformDelta(nodeID: id, deltaX: dx, deltaY: dy, scaleFactor: dScale, rotateDelta: dRotate)
+                    },
+                    onEditText: { id in
+                        svgDoc.selectedNodeID = id
+                        vm.focusTextRequestID &+= 1
+                    },
+                    onCanvasAction: { action, id in
+                        let activeIDs = svgDoc.selectedNodeIDs.isEmpty ? (id.map { Set([$0]) } ?? []) : svgDoc.selectedNodeIDs
+                        switch action {
+                        case "selectAll": svgDoc.selectAllTopLevel()
+                        case "delete": if !activeIDs.isEmpty { svgDoc.deleteNodes(nodeIDs: activeIDs) }
+                        case "duplicate": if !activeIDs.isEmpty { svgDoc.duplicateNodes(nodeIDs: activeIDs) }
+                        case "group": if !activeIDs.isEmpty { svgDoc.groupNodes(nodeIDs: activeIDs) }
+                        case "ungroup": if let id { svgDoc.ungroup(nodeID: id) }
+                        case "forward": if !activeIDs.isEmpty { svgDoc.moveSiblings(nodeIDs: activeIDs, delta: 1) }
+                        case "backward": if !activeIDs.isEmpty { svgDoc.moveSiblings(nodeIDs: activeIDs, delta: -1) }
+                        default: break
+                        }
+                    },
+                    onContextMenu: { hitID, localPoint, view in
+                        presentCanvasContextMenu(hitID: hitID, at: localPoint, in: view)
+                    }
                 )
 
                 // Top streaming pill while generating
@@ -363,10 +395,32 @@ struct ContentView: View {
             .overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
             .shadow(color: .black.opacity(0.1), radius: 10, y: 3)
         } else if !svgDoc.isEmpty {
-            if let selected = svgDoc.selectedNode, selected.tag != "svg", vm.canvasMode == .svg {
+            if svgDoc.isMultiSelected && vm.canvasMode == .svg {
+                QuickMultiEditBar(
+                    doc: svgDoc,
+                    onAlign: { mode in vm.canvasController.alignSelection(mode) },
+                    onOpenInspector: {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            vm.showLayers = true
+                            vm.inspectorTab = .inspector
+                        }
+                    }
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let selected = svgDoc.selectedNode, selected.tag != "svg", vm.canvasMode == .svg {
                 // Contextual Quick-Edit bar for the clicked SVG element
-                QuickElementEditBar(doc: svgDoc, node: selected)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                QuickElementEditBar(
+                    doc: svgDoc,
+                    node: selected,
+                    focusTextRequestID: vm.focusTextRequestID,
+                    onOpenInspector: {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            vm.showLayers = true
+                            vm.inspectorTab = .inspector
+                        }
+                    }
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             } else {
                 // Clean default result bar
                 defaultResultBar
@@ -418,10 +472,55 @@ struct ContentView: View {
 
             Divider().frame(height: 14)
 
+            // Add element menu
+            if vm.canvasMode == .svg {
+                Menu {
+                    ForEach(SVGNewElementKind.allCases) { kind in
+                        Button {
+                            svgDoc.addElement(kind)
+                        } label: {
+                            Label(kind.title, systemImage: kind.symbolName)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus.square.on.square")
+                            .font(.system(size: 11.5))
+                        Text(L10n.s("添加", "Add"))
+                            .font(.system(size: 11))
+                    }
+                    .foregroundStyle(.primary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(L10n.s("添加基本图形或文本", "Add Shape or Text"))
+
+                Divider().frame(height: 14)
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        vm.showLayers = true
+                        vm.inspectorTab = .palette
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "paintpalette")
+                            .font(.system(size: 11.5))
+                        Text(L10n.s("配色", "Palette"))
+                            .font(.system(size: 11))
+                    }
+                    .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(L10n.s("全局配色替换与文档清理", "Global Palette & Cleanup"))
+
+                Divider().frame(height: 14)
+            }
+
             // Center / Fit + Zoom readout
             QuickZoomReadout(controller: vm.canvasController)
 
-            if svgDoc.canUndo {
+            if svgDoc.canUndo || svgDoc.canRedo {
                 Divider().frame(height: 14)
                 Button { svgDoc.undo() } label: {
                     Image(systemName: "arrow.uturn.backward")
@@ -429,7 +528,19 @@ struct ContentView: View {
                         .frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
+                .disabled(!svgDoc.canUndo)
+                .opacity(svgDoc.canUndo ? 1 : 0.35)
                 .help(L10n.s("撤销 (⌘Z)", "Undo (⌘Z)"))
+
+                Button { svgDoc.redo() } label: {
+                    Image(systemName: "arrow.uturn.forward")
+                        .font(.system(size: 11.5))
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .disabled(!svgDoc.canRedo)
+                .opacity(svgDoc.canRedo ? 1 : 0.35)
+                .help(L10n.s("重做 (⌘⇧Z)", "Redo (⌘⇧Z)"))
             }
 
             Divider().frame(height: 14)
@@ -607,6 +718,266 @@ struct ContentView: View {
             vm.refreshModelStatus()
         }
     }
+
+    private func presentCanvasContextMenu(hitID: String?, at localPoint: NSPoint, in view: NSView) {
+        let menu = NSMenu()
+        let activeIDs: Set<String> = {
+            if let hitID, !hitID.isEmpty {
+                return svgDoc.selectedNodeIDs.contains(hitID) ? svgDoc.selectedNodeIDs : [hitID]
+            }
+            return []
+        }()
+
+        if !activeIDs.isEmpty {
+            let isMulti = activeIDs.count > 1
+            let primary = hitID.flatMap { svgDoc.nodeIndex[$0] } ?? svgDoc.selectedNode
+
+            menu.addItem(ClosureMenuItem(L10n.s("编辑属性…", "Inspect…")) {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    vm.showLayers = true
+                    vm.inspectorTab = .inspector
+                }
+            })
+            if !isMulti, let p = primary, p.tag == "text" || p.tag == "tspan" {
+                menu.addItem(ClosureMenuItem(L10n.s("编辑文字", "Edit Text")) {
+                    vm.focusTextRequestID &+= 1
+                })
+            }
+            menu.addItem(ClosureMenuItem(
+                isMulti ? L10n.s("复制所选 (\(activeIDs.count))", "Duplicate (\(activeIDs.count))") : L10n.s("复制", "Duplicate"),
+                keyEquivalent: "d"
+            ) {
+                svgDoc.duplicateNodes(nodeIDs: activeIDs)
+            })
+            menu.addItem(.separator())
+            menu.addItem(ClosureMenuItem(L10n.s("置于顶层", "Bring to Front")) { svgDoc.bringToFront(nodeIDs: activeIDs) })
+            menu.addItem(ClosureMenuItem(L10n.s("上移一层", "Bring Forward"), keyEquivalent: "]") { svgDoc.moveSiblings(nodeIDs: activeIDs, delta: 1) })
+            menu.addItem(ClosureMenuItem(L10n.s("下移一层", "Send Backward"), keyEquivalent: "[") { svgDoc.moveSiblings(nodeIDs: activeIDs, delta: -1) })
+            menu.addItem(ClosureMenuItem(L10n.s("置于底层", "Send to Back")) { svgDoc.sendToBack(nodeIDs: activeIDs) })
+            menu.addItem(.separator())
+            if !isMulti, let p = primary, p.tag == "g" {
+                menu.addItem(ClosureMenuItem(L10n.s("解散分组", "Ungroup"), keyEquivalent: "G") { svgDoc.ungroup(nodeID: p.id) })
+            } else {
+                menu.addItem(ClosureMenuItem(
+                    isMulti ? L10n.s("合并成组 (\(activeIDs.count))", "Group (\(activeIDs.count))") : L10n.s("打包成组", "Wrap in Group"),
+                    keyEquivalent: "g"
+                ) {
+                    svgDoc.groupNodes(nodeIDs: activeIDs)
+                })
+            }
+            if isMulti {
+                let alignItem = NSMenuItem(title: L10n.s("对齐", "Align"), action: nil, keyEquivalent: "")
+                let alignMenu = NSMenu()
+                alignMenu.addItem(ClosureMenuItem(L10n.s("左对齐", "Align Left")) { vm.canvasController.alignSelection("left") })
+                alignMenu.addItem(ClosureMenuItem(L10n.s("水平居中", "Align Center H")) { vm.canvasController.alignSelection("centerX") })
+                alignMenu.addItem(ClosureMenuItem(L10n.s("右对齐", "Align Right")) { vm.canvasController.alignSelection("right") })
+                alignMenu.addItem(.separator())
+                alignMenu.addItem(ClosureMenuItem(L10n.s("顶对齐", "Align Top")) { vm.canvasController.alignSelection("top") })
+                alignMenu.addItem(ClosureMenuItem(L10n.s("垂直居中", "Align Center V")) { vm.canvasController.alignSelection("centerY") })
+                alignMenu.addItem(ClosureMenuItem(L10n.s("底对齐", "Align Bottom")) { vm.canvasController.alignSelection("bottom") })
+                alignItem.submenu = alignMenu
+                menu.addItem(alignItem)
+            }
+            let isHidden = primary?.isHidden ?? false
+            menu.addItem(ClosureMenuItem(isHidden ? L10n.s("显示", "Show") : L10n.s("隐藏", "Hide")) {
+                svgDoc.toggleVisibility(nodeIDs: activeIDs)
+            })
+            if !isMulti, let p = primary {
+                menu.addItem(ClosureMenuItem(L10n.s("复制元素 SVG", "Copy Element SVG")) {
+                    if let svg = svgDoc.standaloneSVG(for: p.id) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(svg, forType: .string)
+                    }
+                })
+            }
+            menu.addItem(.separator())
+            menu.addItem(ClosureMenuItem(
+                isMulti ? L10n.s("删除所选 (\(activeIDs.count))", "Delete (\(activeIDs.count))") : L10n.s("删除", "Delete")
+            ) {
+                svgDoc.deleteNodes(nodeIDs: activeIDs)
+            })
+        } else {
+            // Empty canvas context menu
+            let addItem = NSMenuItem(title: L10n.s("添加", "Add"), action: nil, keyEquivalent: "")
+            let addMenu = NSMenu()
+            for kind in SVGNewElementKind.allCases {
+                addMenu.addItem(ClosureMenuItem(kind.title) { svgDoc.addElement(kind) })
+            }
+            addItem.submenu = addMenu
+            menu.addItem(addItem)
+            menu.addItem(ClosureMenuItem(L10n.s("全选", "Select All"), keyEquivalent: "a") { svgDoc.selectAllTopLevel() })
+            menu.addItem(.separator())
+            menu.addItem(ClosureMenuItem(L10n.s("适应窗口", "Zoom to Fit"), keyEquivalent: "0") { vm.canvasController.zoomToFit() })
+            menu.addItem(ClosureMenuItem(L10n.s("实际大小 (100%)", "Actual Size (100%)"), keyEquivalent: "1") { vm.canvasController.zoomActual() })
+            menu.addItem(.separator())
+            let undoItem = ClosureMenuItem(L10n.s("撤销", "Undo"), keyEquivalent: "z") { svgDoc.undo() }
+            undoItem.isEnabled = svgDoc.canUndo
+            menu.addItem(undoItem)
+            let redoItem = ClosureMenuItem(L10n.s("重做", "Redo"), keyEquivalent: "Z") { svgDoc.redo() }
+            redoItem.isEnabled = svgDoc.canRedo
+            menu.addItem(redoItem)
+        }
+
+        menu.popUp(positioning: nil, at: localPoint, in: view)
+    }
+}
+
+private final class ClosureMenuItem: NSMenuItem {
+    private let handler: () -> Void
+
+    init(_ title: String, keyEquivalent: String = "", handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(invoke), keyEquivalent: keyEquivalent)
+        self.target = self
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError() }
+
+    @objc private func invoke() {
+        handler()
+    }
+}
+
+// MARK: - Multi-Selection Quick Bar
+
+private struct QuickMultiEditBar: View {
+    @ObservedObject var doc: SVGDocumentModel
+    let onAlign: (String) -> Void
+    let onOpenInspector: () -> Void
+
+    private var ids: Set<String> { doc.selectedNodeIDs }
+    private var primary: SVGNodeItem? { doc.selectedNode }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "square.on.square.dashed")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.accentColor)
+                Text(L10n.s("已选 \(ids.count) 项", "\(ids.count) selected"))
+                    .font(.system(size: 11.5, weight: .semibold))
+            }
+
+            Divider().frame(height: 14)
+
+            HStack(spacing: 5) {
+                CircularColorPicker(selection: Binding(
+                    get: { SVGColor.color(from: primary?.effectiveFill) ?? .black },
+                    set: { doc.setFill(nodeIDs: ids, hex: SVGColor.hex(from: $0)) }
+                ), size: 17)
+                .help(L10n.s("批量填充颜色", "Batch Fill Color"))
+
+                CircularColorPicker(selection: Binding(
+                    get: { SVGColor.color(from: primary?.effectiveStroke) ?? .black },
+                    set: { doc.setStroke(nodeIDs: ids, hex: SVGColor.hex(from: $0)) }
+                ), size: 17)
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 2)
+                        .padding(3)
+                        .allowsHitTesting(false)
+                )
+                .help(L10n.s("批量描边颜色", "Batch Stroke Color"))
+
+                Menu {
+                    ForEach([100, 80, 60, 40, 20, 0], id: \.self) { pct in
+                        Button("\(pct)%") { doc.setOpacity(nodeIDs: ids, opacity: Double(pct) / 100.0) }
+                    }
+                } label: {
+                    Text("\(Int(round((primary?.opacity ?? 1) * 100)))%")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(L10n.s("批量不透明度", "Batch Opacity"))
+            }
+
+            Divider().frame(height: 14)
+
+            Menu {
+                Button(L10n.s("左对齐", "Align Left")) { onAlign("left") }
+                Button(L10n.s("水平居中", "Align Center H")) { onAlign("centerX") }
+                Button(L10n.s("右对齐", "Align Right")) { onAlign("right") }
+                Divider()
+                Button(L10n.s("顶对齐", "Align Top")) { onAlign("top") }
+                Button(L10n.s("垂直居中", "Align Center V")) { onAlign("centerY") }
+                Button(L10n.s("底对齐", "Align Bottom")) { onAlign("bottom") }
+            } label: {
+                Label(L10n.s("对齐", "Align"), systemImage: "align.horizontal.center")
+                    .font(.system(size: 11))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(L10n.s("对齐所选元素", "Align Selected Elements"))
+
+            Button { doc.groupNodes(nodeIDs: ids) } label: {
+                Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 11.5))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .help(L10n.s("合并成组 (⌘G)", "Group Selected (⌘G)"))
+
+            Button { doc.duplicateNodes(nodeIDs: ids) } label: {
+                Image(systemName: "plus.square.on.square")
+                    .font(.system(size: 11))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .help(L10n.s("复制所选 (⌘D)", "Duplicate Selected (⌘D)"))
+
+            Button { doc.toggleVisibility(nodeIDs: ids) } label: {
+                Image(systemName: "eye.slash")
+                    .font(.system(size: 11))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .help(L10n.s("隐藏/显示所选", "Toggle Visibility"))
+
+            Button { doc.deleteNodes(nodeIDs: ids) } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .help(L10n.s("删除所选", "Delete Selected"))
+
+            if doc.canUndo || doc.canRedo {
+                Divider().frame(height: 14)
+                Button { doc.undo() } label: {
+                    Image(systemName: "arrow.uturn.backward").font(.system(size: 11)).frame(width: 20, height: 22)
+                }
+                .buttonStyle(.plain).disabled(!doc.canUndo).opacity(doc.canUndo ? 1 : 0.35)
+                Button { doc.redo() } label: {
+                    Image(systemName: "arrow.uturn.forward").font(.system(size: 11)).frame(width: 20, height: 22)
+                }
+                .buttonStyle(.plain).disabled(!doc.canRedo).opacity(doc.canRedo ? 1 : 0.35)
+            }
+
+            Divider().frame(height: 14)
+
+            Button(action: onOpenInspector) {
+                Label(L10n.s("属性", "Inspect"), systemImage: "slider.horizontal.3")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(.plain)
+
+            Button(L10n.s("完成", "Done")) {
+                doc.clearSelection()
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(Color.accentColor)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+    }
 }
 
 // MARK: - Contextual Floating Quick-Edit Bar (appears only when an element is clicked)
@@ -615,11 +986,19 @@ private struct QuickElementEditBar: View {
     @ObservedObject var doc: SVGDocumentModel
     @ObservedObject private var l10n = L10n.shared
     let node: SVGNodeItem
+    let focusTextRequestID: Int
+    let onOpenInspector: () -> Void
 
     @State private var textDraft = ""
+    @FocusState private var textFieldFocused: Bool
+
+    private var isBold: Bool {
+        let w = node.fontWeight ?? "400"
+        return w == "bold" || (Int(w) ?? 400) >= 600
+    }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             HStack(spacing: 5) {
                 Image(systemName: node.symbolName)
                     .font(.system(size: 11))
@@ -627,25 +1006,57 @@ private struct QuickElementEditBar: View {
                 Text(node.displayName)
                     .font(.system(size: 11.5, weight: .medium))
                     .lineLimit(1)
-                    .frame(maxWidth: 110, alignment: .leading)
+                    .frame(maxWidth: 96, alignment: .leading)
             }
 
             Divider().frame(height: 14)
 
-            // Fill color quick picker
-            CircularColorPicker(selection: Binding(
-                get: { SVGColor.color(from: node.effectiveFill) ?? .black },
-                set: { doc.setFill(nodeID: node.id, hex: SVGColor.hex(from: $0)) }
-            ))
-            .help(L10n.s("修改填充颜色", "Fill Color"))
+            // Fill & Stroke quick pickers
+            HStack(spacing: 5) {
+                CircularColorPicker(selection: Binding(
+                    get: { SVGColor.color(from: node.effectiveFill) ?? .black },
+                    set: { doc.setFill(nodeID: node.id, hex: SVGColor.hex(from: $0)) }
+                ), size: 17)
+                .help(L10n.s("填充颜色", "Fill Color"))
+
+                CircularColorPicker(selection: Binding(
+                    get: { SVGColor.color(from: node.effectiveStroke) ?? .black },
+                    set: { doc.setStroke(nodeID: node.id, hex: SVGColor.hex(from: $0)) }
+                ), size: 17)
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 2)
+                        .padding(3)
+                        .allowsHitTesting(false)
+                )
+                .help(L10n.s("描边颜色", "Stroke Color"))
+
+                // Quick opacity menu
+                Menu {
+                    ForEach([100, 80, 60, 40, 20, 0], id: \.self) { pct in
+                        Button("\(pct)%") {
+                            doc.setOpacity(nodeID: node.id, opacity: Double(pct) / 100.0)
+                        }
+                    }
+                } label: {
+                    Text("\(Int(round(node.opacity * 100)))%")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(L10n.s("不透明度", "Opacity"))
+            }
 
             // Inline text edit if <text>
             if node.tag == "text" || node.tag == "tspan" {
+                Divider().frame(height: 14)
                 TextField(L10n.s("文字内容", "Text content"), text: $textDraft)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
                     .font(.system(size: 11.5))
-                    .frame(width: 136)
+                    .frame(width: 128)
+                    .focused($textFieldFocused)
                     .onSubmit { doc.setText(nodeID: node.id, text: textDraft) }
 
                 HStack(spacing: 2) {
@@ -664,42 +1075,96 @@ private struct QuickElementEditBar: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
+
+                    Button {
+                        doc.setFontWeight(nodeID: node.id, weight: isBold ? "400" : "700")
+                    } label: {
+                        Text("B").font(.system(size: 10.5, weight: .bold))
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(isBold ? Color.accentColor : nil)
+                    .controlSize(.mini)
                 }
-                .help(L10n.s("调整字号", "Adjust Font Size"))
+                .help(L10n.s("调整字号与粗体", "Adjust Font Size & Weight"))
             }
 
-            Button {
-                doc.toggleVisibility(nodeID: node.id)
-            } label: {
-                Image(systemName: node.isHidden ? "eye.slash" : "eye")
-                    .font(.system(size: 12))
-                    .frame(width: 24, height: 22)
-            }
-            .buttonStyle(.plain)
-            .help(node.isHidden ? L10n.s("显示图层", "Show Layer") : L10n.s("隐藏图层", "Hide Layer"))
+            Divider().frame(height: 14)
 
-            Button {
-                doc.deleteNode(nodeID: node.id)
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.red)
-                    .frame(width: 24, height: 22)
-            }
-            .buttonStyle(.plain)
-            .help(L10n.s("删除选中元素", "Delete Selected Element"))
+            // Arrange + Duplicate + Visibility + Delete
+            HStack(spacing: 2) {
+                Button { doc.moveSibling(nodeID: node.id, delta: -1) } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 10.5))
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .help(L10n.s("下移一层 (⌘[)", "Send Backward (⌘[)"))
 
-            if doc.canUndo {
-                Button { doc.undo() } label: {
-                    Image(systemName: "arrow.uturn.backward")
+                Button { doc.moveSibling(nodeID: node.id, delta: 1) } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 10.5))
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .help(L10n.s("上移一层 (⌘])", "Bring Forward (⌘])"))
+
+                Button { doc.duplicateNode(nodeID: node.id) } label: {
+                    Image(systemName: "plus.square.on.square")
+                        .font(.system(size: 11))
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .help(L10n.s("复制 (⌘D)", "Duplicate (⌘D)"))
+
+                Button { doc.toggleVisibility(nodeID: node.id) } label: {
+                    Image(systemName: node.isHidden ? "eye.slash" : "eye")
                         .font(.system(size: 11.5))
                         .frame(width: 22, height: 22)
                 }
                 .buttonStyle(.plain)
+                .help(node.isHidden ? L10n.s("显示图层", "Show Layer") : L10n.s("隐藏图层", "Hide Layer"))
+
+                Button { doc.deleteNode(nodeID: node.id) } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .help(L10n.s("删除选中元素", "Delete Selected Element"))
+            }
+
+            if doc.canUndo || doc.canRedo {
+                Divider().frame(height: 14)
+                Button { doc.undo() } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 11))
+                        .frame(width: 20, height: 22)
+                }
+                .buttonStyle(.plain)
+                .disabled(!doc.canUndo)
+                .opacity(doc.canUndo ? 1 : 0.35)
                 .help(L10n.s("撤销 (⌘Z)", "Undo (⌘Z)"))
+
+                Button { doc.redo() } label: {
+                    Image(systemName: "arrow.uturn.forward")
+                        .font(.system(size: 11))
+                        .frame(width: 20, height: 22)
+                }
+                .buttonStyle(.plain)
+                .disabled(!doc.canRedo)
+                .opacity(doc.canRedo ? 1 : 0.35)
+                .help(L10n.s("重做 (⌘⇧Z)", "Redo (⌘⇧Z)"))
             }
 
             Divider().frame(height: 14)
+
+            Button(action: onOpenInspector) {
+                Label(L10n.s("属性", "Inspect"), systemImage: "slider.horizontal.3")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(.plain)
+            .help(L10n.s("打开完整属性面板", "Open Full Inspector"))
 
             Button(L10n.s("完成", "Done")) {
                 if node.tag == "text" || node.tag == "tspan", textDraft != (node.textContent ?? "") {
@@ -711,17 +1176,23 @@ private struct QuickElementEditBar: View {
             .font(.system(size: 11.5, weight: .semibold))
             .foregroundStyle(Color.accentColor)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
         .onAppear { textDraft = node.textContent ?? "" }
         .onChange(of: node.id) { textDraft = node.textContent ?? "" }
+        .onChange(of: node.textContent) { textDraft = node.textContent ?? "" }
+        .onChange(of: focusTextRequestID) {
+            if node.tag == "text" || node.tag == "tspan" {
+                textFieldFocused = true
+            }
+        }
     }
 }
 
-private struct CircularColorPicker: View {
+struct CircularColorPicker: View {
     @Binding var selection: Color
     var size: CGFloat = 18
     @State private var isHovered = false

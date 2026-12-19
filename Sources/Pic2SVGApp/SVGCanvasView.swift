@@ -91,6 +91,10 @@ final class SVGCanvasController: ObservableObject {
         webView?.evaluateJavaScript("window.TraceCanvas && window.TraceCanvas.setZoom(1.0);", completionHandler: nil)
     }
 
+    func alignSelection(_ mode: String) {
+        webView?.evaluateJavaScript("window.TraceCanvas && window.TraceCanvas.alignSelection('\(mode)');", completionHandler: nil)
+    }
+
     func exportPNG(cleanSVG: String, width: Double, height: Double, scale: Double) async -> Data? {
         guard let wv = webView else { return nil }
         let payload: [String: Any] = [
@@ -131,12 +135,21 @@ struct SVGCanvasView: NSViewRepresentable {
     let background: CanvasBackground
     let isDarkChrome: Bool
     let selectedNodeID: String?
+    var selectedNodeIDs: Set<String> = []
     let hoveredNodeID: String?
     let controller: SVGCanvasController
 
     let onSelectNode: (String?) -> Void
     let onHoverNode: (String?) -> Void
     let onMoveNode: (String, Double, Double) -> Void
+    var onToggleSelectNode: ((String) -> Void)? = nil
+    var onSetSelection: (([String], Bool) -> Void)? = nil
+    var onBatchMove: (([(id: String, dx: Double, dy: Double)]) -> Void)? = nil
+    var onMultiMove: ((Double, Double) -> Void)? = nil
+    var onTransformNode: ((String, Double, Double, Double, Double) -> Void)? = nil
+    var onEditText: ((String) -> Void)? = nil
+    var onCanvasAction: ((String, String?) -> Void)? = nil
+    var onContextMenu: ((String?, NSPoint, WKWebView) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -188,6 +201,7 @@ struct SVGCanvasView: NSViewRepresentable {
         private var lastDarkChrome: Bool?
         private var lastSourceLabel: String?
         private var lastSelectedID: String? = "__unset__"
+        private var lastSelectedIDs: [String] = []
         private var lastHoveredID: String? = "__unset__"
         private var lastDims: String = ""
 
@@ -254,10 +268,15 @@ struct SVGCanvasView: NSViewRepresentable {
                 ])
             }
 
-            if force || lastSelectedID != parent.selectedNodeID || svgChanged {
+            let currentIDs = parent.selectedNodeIDs.isEmpty
+                ? (parent.selectedNodeID.map { [$0] } ?? [])
+                : parent.selectedNodeIDs.sorted()
+            if force || lastSelectedID != parent.selectedNodeID || lastSelectedIDs != currentIDs || svgChanged {
                 lastSelectedID = parent.selectedNodeID
+                lastSelectedIDs = currentIDs
                 callJS(wv, "setSelection", [
-                    "id": parent.selectedNodeID ?? ""
+                    "id": parent.selectedNodeID ?? "",
+                    "ids": currentIDs
                 ])
             }
 
@@ -284,7 +303,16 @@ struct SVGCanvasView: NSViewRepresentable {
                 case "select":
                     let id = (dict["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                     self.lastSelectedID = id
+                    self.lastSelectedIDs = id.map { [$0] } ?? []
                     self.parent.onSelectNode(id)
+                case "toggleSelect":
+                    if let id = dict["id"] as? String, !id.isEmpty {
+                        self.parent.onToggleSelectNode?(id)
+                    }
+                case "setSelection":
+                    let ids = (dict["ids"] as? [String]) ?? []
+                    let additive = (dict["additive"] as? Bool) ?? false
+                    self.parent.onSetSelection?(ids, additive)
                 case "hover":
                     let id = (dict["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                     self.lastHoveredID = id
@@ -294,6 +322,46 @@ struct SVGCanvasView: NSViewRepresentable {
                        let dx = dict["dx"] as? Double,
                        let dy = dict["dy"] as? Double {
                         self.parent.onMoveNode(id, dx, dy)
+                    }
+                case "multiMove":
+                    if let dx = dict["dx"] as? Double,
+                       let dy = dict["dy"] as? Double {
+                        self.parent.onMultiMove?(dx, dy)
+                    }
+                case "batchMove":
+                    if let rawMoves = dict["moves"] as? [[String: Any]] {
+                        let moves: [(id: String, dx: Double, dy: Double)] = rawMoves.compactMap { m in
+                            guard let id = m["id"] as? String,
+                                  let dx = m["dx"] as? Double,
+                                  let dy = m["dy"] as? Double else { return nil }
+                            return (id, dx, dy)
+                        }
+                        self.parent.onBatchMove?(moves)
+                    }
+                case "contextMenu":
+                    if let wv = self.webView {
+                        let id = (dict["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                        let cx = (dict["clientX"] as? Double) ?? 0
+                        let cy = (dict["clientY"] as? Double) ?? 0
+                        let localPt = NSPoint(x: cx, y: wv.isFlipped ? cy : (wv.bounds.height - cy))
+                        self.parent.onContextMenu?(id, localPt, wv)
+                    }
+                case "transform":
+                    if let id = dict["id"] as? String,
+                       let dx = dict["dx"] as? Double,
+                       let dy = dict["dy"] as? Double,
+                       let dScale = dict["dScale"] as? Double,
+                       let dRotate = dict["dRotate"] as? Double {
+                        self.parent.onTransformNode?(id, dx, dy, dScale, dRotate)
+                    }
+                case "editText":
+                    if let id = dict["id"] as? String, !id.isEmpty {
+                        self.parent.onEditText?(id)
+                    }
+                case "action":
+                    if let action = dict["action"] as? String {
+                        let id = (dict["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                        self.parent.onCanvasAction?(action, id)
                     }
                 case "zoom":
                     if let z = dict["zoom"] as? Double {
@@ -356,8 +424,6 @@ struct SVGCanvasView: NSViewRepresentable {
       #viewport.panning.active { cursor: grabbing; }
       #stage {
         position: absolute; top: 0; left: 0;
-        transform-origin: 0 0;
-        will-change: transform;
       }
       #artboard {
         position: relative;
@@ -426,15 +492,54 @@ struct SVGCanvasView: NSViewRepresentable {
         box-shadow: 0 0 0 1px rgba(255,255,255,0.45);
         display: none;
       }
-      .handle {
-        position: absolute; width: 7px; height: 7px;
-        background: #fff; border: 1.5px solid var(--accent);
-        border-radius: 1.5px;
+      #select-box.multi {
+        border-style: dashed;
+        background: rgba(10, 132, 255, 0.04);
+        box-shadow: none;
       }
-      .h-tl { top: -4px; left: -4px; }
-      .h-tr { top: -4px; right: -4px; }
-      .h-bl { bottom: -4px; left: -4px; }
-      .h-br { bottom: -4px; right: -4px; }
+      #select-box.multi .handle,
+      #select-box.multi .h-rot,
+      #select-box.multi .rotate-stem {
+        display: none;
+      }
+      .multi-box {
+        position: absolute;
+        border: 1.25px solid var(--accent);
+        pointer-events: none;
+      }
+      #marquee {
+        position: absolute;
+        border: 1.25px solid var(--accent);
+        background: rgba(10, 132, 255, 0.12);
+        border-radius: 2px;
+        pointer-events: none;
+        display: none;
+      }
+      .handle {
+        position: absolute; width: 8px; height: 8px;
+        background: #fff; border: 1.5px solid var(--accent);
+        border-radius: 2px;
+        pointer-events: auto;
+        box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+      }
+      .h-tl { top: -4.5px; left: -4.5px; cursor: nwse-resize; }
+      .h-tr { top: -4.5px; right: -4.5px; cursor: nesw-resize; }
+      .h-bl { bottom: -4.5px; left: -4.5px; cursor: nesw-resize; }
+      .h-br { bottom: -4.5px; right: -4.5px; cursor: nwse-resize; }
+      .rotate-stem {
+        position: absolute; left: 50%; top: -18px; width: 1.5px; height: 18px;
+        background: var(--accent); transform: translateX(-50%);
+        pointer-events: none;
+      }
+      .h-rot {
+        position: absolute; left: 50%; top: -25px;
+        width: 10px; height: 10px; border-radius: 50%;
+        background: #fff; border: 1.5px solid var(--accent);
+        transform: translateX(-50%);
+        pointer-events: auto; cursor: grab;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.22);
+      }
+      .h-rot:active { cursor: grabbing; }
 
       /* Compare split slider */
       #split-line {
@@ -476,12 +581,16 @@ struct SVGCanvasView: NSViewRepresentable {
         <div id="overlay">
           <div id="dim-label"></div>
           <div id="hover-box"><div id="hover-tag"></div></div>
+          <div id="multi-boxes"></div>
           <div id="select-box">
-            <div class="handle h-tl"></div>
-            <div class="handle h-tr"></div>
-            <div class="handle h-bl"></div>
-            <div class="handle h-br"></div>
+            <div class="rotate-stem"></div>
+            <div class="handle-rot h-rot" data-handle="rot"></div>
+            <div class="handle h-tl" data-handle="tl"></div>
+            <div class="handle h-tr" data-handle="tr"></div>
+            <div class="handle h-bl" data-handle="bl"></div>
+            <div class="handle h-br" data-handle="br"></div>
           </div>
+          <div id="marquee"></div>
           <div id="split-line">
             <div id="split-knob">⇄</div>
           </div>
@@ -501,7 +610,9 @@ struct SVGCanvasView: NSViewRepresentable {
       const dimLabel = document.getElementById('dim-label');
       const hoverBox = document.getElementById('hover-box');
       const hoverTag = document.getElementById('hover-tag');
+      const multiBoxes = document.getElementById('multi-boxes');
       const selectBox = document.getElementById('select-box');
+      const marquee = document.getElementById('marquee');
       const splitLine = document.getElementById('split-line');
       const splitKnob = document.getElementById('split-knob');
       const pillLeft = document.getElementById('pill-left');
@@ -519,7 +630,13 @@ struct SVGCanvasView: NSViewRepresentable {
         splitPct: 50,
         streaming: false,
         selectedID: '',
+        selectedIDs: [],
         hoveredID: '',
+        marqueeActive: false,
+        marqueeAdditive: false,
+        marqueeStartX: 0,
+        marqueeStartY: 0,
+        dragItems: [],
         spaceDown: false,
         panning: false,
         panStartX: 0,
@@ -535,12 +652,28 @@ struct SVGCanvasView: NSViewRepresentable {
         dragOrigTransform: '',
         dragSvgDX: 0,
         dragSvgDY: 0,
+        xformMode: '',
+        xformEl: null,
+        xformID: '',
+        xformOrigTransform: '',
+        xformCenterClientX: 0,
+        xformCenterClientY: 0,
+        xformCenterSvgX: 0,
+        xformCenterSvgY: 0,
+        xformStartDist: 1,
+        xformStartAngle: 0,
+        xformScale: 1,
+        xformRotate: 0,
+        xformDX: 0,
+        xformDY: 0,
         hasSVG: false,
         hasSource: false,
         lastRenderedSVG: '',
         isFitted: true,
         lastVW: 0,
-        lastVH: 0
+        lastVH: 0,
+        lastArtW: -1,
+        lastArtH: -1
       };
 
       function post(msg) {
@@ -548,7 +681,16 @@ struct SVGCanvasView: NSViewRepresentable {
       }
 
       function applyStageTransform() {
-        stage.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+        const w = state.width * state.zoom;
+        const h = state.height * state.zoom;
+        if (w !== state.lastArtW || h !== state.lastArtH) {
+          state.lastArtW = w;
+          state.lastArtH = h;
+          artboard.style.width = `${w}px`;
+          artboard.style.height = `${h}px`;
+        }
+        stage.style.left = `${state.panX}px`;
+        stage.style.top = `${state.panY}px`;
         updateOverlays();
       }
 
@@ -641,8 +783,42 @@ struct SVGCanvasView: NSViewRepresentable {
 
         // Selection & hover boxes (only in svg mode and not streaming)
         const showInteractive = state.mode === 'svg' && !state.streaming && state.hasSVG;
-        if (showInteractive && state.selectedID) {
-          const el = findNodeById(state.selectedID);
+        const activeIDs = (state.selectedIDs && state.selectedIDs.length > 0)
+          ? state.selectedIDs
+          : (state.selectedID ? [state.selectedID] : []);
+
+        multiBoxes.innerHTML = '';
+        if (showInteractive && activeIDs.length > 1) {
+          let minL = Infinity, minT = Infinity, maxR = -Infinity, maxB = -Infinity;
+          for (const id of activeIDs) {
+            const el = findNodeById(id);
+            const b = boxForElement(el);
+            if (!b) continue;
+            const mb = document.createElement('div');
+            mb.className = 'multi-box';
+            mb.style.left = `${b.left}px`;
+            mb.style.top = `${b.top}px`;
+            mb.style.width = `${b.width}px`;
+            mb.style.height = `${b.height}px`;
+            multiBoxes.appendChild(mb);
+            minL = Math.min(minL, b.left);
+            minT = Math.min(minT, b.top);
+            maxR = Math.max(maxR, b.left + b.width);
+            maxB = Math.max(maxB, b.top + b.height);
+          }
+          if (minL < Infinity) {
+            selectBox.classList.add('multi');
+            selectBox.style.display = 'block';
+            selectBox.style.left = `${minL - 2}px`;
+            selectBox.style.top = `${minT - 2}px`;
+            selectBox.style.width = `${maxR - minL + 4}px`;
+            selectBox.style.height = `${maxB - minT + 4}px`;
+          } else {
+            selectBox.style.display = 'none';
+          }
+        } else if (showInteractive && activeIDs.length === 1) {
+          selectBox.classList.remove('multi');
+          const el = findNodeById(activeIDs[0]);
           const b = boxForElement(el);
           if (b) {
             selectBox.style.display = 'block';
@@ -654,10 +830,11 @@ struct SVGCanvasView: NSViewRepresentable {
             selectBox.style.display = 'none';
           }
         } else {
+          selectBox.classList.remove('multi');
           selectBox.style.display = 'none';
         }
 
-        if (showInteractive && state.hoveredID && state.hoveredID !== state.selectedID && !state.dragEl) {
+        if (showInteractive && state.hoveredID && !activeIDs.includes(state.hoveredID) && !state.dragEl && !state.marqueeActive) {
           const el = findNodeById(state.hoveredID);
           const b = boxForElement(el);
           if (b) {
@@ -718,6 +895,48 @@ struct SVGCanvasView: NSViewRepresentable {
         return { dx, dy };
       }
 
+      function screenPointToSVG(el, clientX, clientY) {
+        const svg = svgLayer.querySelector('svg');
+        if (!svg) return { x: clientX, y: clientY };
+        const parent = el.parentNode;
+        const ctm = (parent && parent.getScreenCTM) ? parent.getScreenCTM() : svg.getScreenCTM();
+        if (!ctm) return { x: clientX, y: clientY };
+        const pt = svg.createSVGPoint();
+        pt.x = clientX;
+        pt.y = clientY;
+        const res = pt.matrixTransform(ctm.inverse());
+        return { x: res.x, y: res.y };
+      }
+
+      // Resize & rotate handles
+      selectBox.addEventListener('pointerdown', (e) => {
+        const handle = e.target.getAttribute && e.target.getAttribute('data-handle');
+        if (!handle || !state.selectedID || state.mode !== 'svg' || state.streaming) return;
+        const el = findNodeById(state.selectedID);
+        if (!el) return;
+        e.stopPropagation();
+        e.preventDefault();
+        const r = el.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        const sc = screenPointToSVG(el, cx, cy);
+        state.xformMode = handle === 'rot' ? 'rotate' : 'scale';
+        state.xformEl = el;
+        state.xformID = state.selectedID;
+        state.xformOrigTransform = el.getAttribute('transform') || '';
+        state.xformCenterClientX = cx;
+        state.xformCenterClientY = cy;
+        state.xformCenterSvgX = sc.x;
+        state.xformCenterSvgY = sc.y;
+        state.xformStartDist = Math.max(8, Math.hypot(e.clientX - cx, e.clientY - cy));
+        state.xformStartAngle = Math.atan2(e.clientY - cy, e.clientX - cx);
+        state.xformScale = 1;
+        state.xformRotate = 0;
+        state.xformDX = 0;
+        state.xformDY = 0;
+        if (e.target.setPointerCapture) e.target.setPointerCapture(e.pointerId);
+      });
+
       // Split knob drag
       splitKnob.addEventListener('pointerdown', (e) => {
         e.stopPropagation();
@@ -726,6 +945,36 @@ struct SVGCanvasView: NSViewRepresentable {
       });
 
       window.addEventListener('pointermove', (e) => {
+        if (state.xformEl) {
+          const el = state.xformEl;
+          const cx = state.xformCenterSvgX;
+          const cy = state.xformCenterSvgY;
+          if (state.xformMode === 'scale') {
+            const dist = Math.max(4, Math.hypot(e.clientX - state.xformCenterClientX, e.clientY - state.xformCenterClientY));
+            const s = Math.max(0.1, Math.min(10, dist / state.xformStartDist));
+            state.xformScale = s;
+            state.xformRotate = 0;
+            state.xformDX = cx * (1 - s);
+            state.xformDY = cy * (1 - s);
+            const prefix = `translate(${state.xformDX.toFixed(2)} ${state.xformDY.toFixed(2)}) scale(${s.toFixed(3)})`;
+            el.setAttribute('transform', state.xformOrigTransform ? `${prefix} ${state.xformOrigTransform}` : prefix);
+          } else {
+            const angle = Math.atan2(e.clientY - state.xformCenterClientY, e.clientX - state.xformCenterClientX);
+            let deg = ((angle - state.xformStartAngle) * 180) / Math.PI;
+            if (e.shiftKey) deg = Math.round(deg / 15) * 15;
+            const rad = deg * Math.PI / 180;
+            const cos = Math.cos(rad);
+            const sin = Math.sin(rad);
+            state.xformScale = 1;
+            state.xformRotate = deg;
+            state.xformDX = cx - (cos * cx - sin * cy);
+            state.xformDY = cy - (sin * cx + cos * cy);
+            const prefix = `translate(${state.xformDX.toFixed(2)} ${state.xformDY.toFixed(2)}) rotate(${deg.toFixed(1)})`;
+            el.setAttribute('transform', state.xformOrigTransform ? `${prefix} ${state.xformOrigTransform}` : prefix);
+          }
+          updateOverlays();
+          return;
+        }
         if (state.draggingSplit) {
           const ar = artboard.getBoundingClientRect();
           const pct = ((e.clientX - ar.left) / ar.width) * 100;
@@ -740,16 +989,32 @@ struct SVGCanvasView: NSViewRepresentable {
           applyStageTransform();
           return;
         }
+        if (state.marqueeActive) {
+          const vr = viewport.getBoundingClientRect();
+          const x1 = Math.min(state.marqueeStartX, e.clientX) - vr.left;
+          const y1 = Math.min(state.marqueeStartY, e.clientY) - vr.top;
+          const x2 = Math.max(state.marqueeStartX, e.clientX) - vr.left;
+          const y2 = Math.max(state.marqueeStartY, e.clientY) - vr.top;
+          marquee.style.display = 'block';
+          marquee.style.left = `${x1}px`;
+          marquee.style.top = `${y1}px`;
+          marquee.style.width = `${x2 - x1}px`;
+          marquee.style.height = `${y2 - y1}px`;
+          return;
+        }
         if (state.dragEl) {
           const dxS = e.clientX - state.dragStartClientX;
           const dyS = e.clientY - state.dragStartClientY;
           if (!state.dragMoved && Math.hypot(dxS, dyS) < 3) return;
           state.dragMoved = true;
-          const { dx, dy } = screenDeltaToSVG(state.dragEl, dxS, dyS);
-          state.dragSvgDX = dx;
-          state.dragSvgDY = dy;
-          const prefix = `translate(${dx.toFixed(2)} ${dy.toFixed(2)})`;
-          state.dragEl.setAttribute('transform', state.dragOrigTransform ? `${prefix} ${state.dragOrigTransform}` : prefix);
+          const primaryDelta = screenDeltaToSVG(state.dragEl, dxS, dyS);
+          state.dragSvgDX = primaryDelta.dx;
+          state.dragSvgDY = primaryDelta.dy;
+          for (const item of state.dragItems) {
+            const d = screenDeltaToSVG(item.el, dxS, dyS);
+            const prefix = `translate(${d.dx.toFixed(2)} ${d.dy.toFixed(2)})`;
+            item.el.setAttribute('transform', item.origTransform ? `${prefix} ${item.origTransform}` : prefix);
+          }
           updateOverlays();
           return;
         }
@@ -765,6 +1030,24 @@ struct SVGCanvasView: NSViewRepresentable {
       });
 
       window.addEventListener('pointerup', (e) => {
+        if (state.xformEl) {
+          const el = state.xformEl;
+          const id = state.xformID;
+          const orig = state.xformOrigTransform;
+          const dx = state.xformDX;
+          const dy = state.xformDY;
+          const ds = state.xformScale;
+          const dr = state.xformRotate;
+          if (orig) el.setAttribute('transform', orig);
+          else el.removeAttribute('transform');
+          state.xformEl = null;
+          state.xformMode = '';
+          state.xformID = '';
+          if (Math.abs(ds - 1) > 0.002 || Math.abs(dr) > 0.1) {
+            post({ type: 'transform', id, dx, dy, dScale: ds, dRotate: dr });
+          }
+          return;
+        }
         if (state.draggingSplit) {
           state.draggingSplit = false;
           return;
@@ -774,19 +1057,58 @@ struct SVGCanvasView: NSViewRepresentable {
           viewport.classList.remove('active');
           return;
         }
+        if (state.marqueeActive) {
+          state.marqueeActive = false;
+          marquee.style.display = 'none';
+          const x1 = Math.min(state.marqueeStartX, e.clientX);
+          const y1 = Math.min(state.marqueeStartY, e.clientY);
+          const x2 = Math.max(state.marqueeStartX, e.clientX);
+          const y2 = Math.max(state.marqueeStartY, e.clientY);
+          if (Math.hypot(x2 - x1, y2 - y1) >= 4) {
+            const svgEl = svgLayer.querySelector('svg');
+            const hits = [];
+            if (svgEl) {
+              const all = svgEl.querySelectorAll('[data-trace-id]');
+              for (const el of all) {
+                const tag = el.tagName.toLowerCase();
+                if (tag === 'svg' || tag === 'g' || tag === 'defs' || tag === 'clippath' || tag === 'mask' || tag === 'style' || tag === 'title') continue;
+                const style = window.getComputedStyle(el);
+                if (style.display === 'none' || style.visibility === 'hidden') continue;
+                const r = el.getBoundingClientRect();
+                if (r.width === 0 && r.height === 0) continue;
+                if (r.right >= x1 && r.left <= x2 && r.bottom >= y1 && r.top <= y2) {
+                  hits.push(el.getAttribute('data-trace-id'));
+                }
+              }
+            }
+            post({ type: 'setSelection', ids: hits, additive: state.marqueeAdditive });
+          } else if (!state.marqueeAdditive && state.selectedIDs.length > 0) {
+            state.selectedID = '';
+            state.selectedIDs = [];
+            updateOverlays();
+            post({ type: 'select', id: '' });
+          }
+          return;
+        }
         if (state.dragEl) {
-          const el = state.dragEl;
           const id = state.dragID;
           const moved = state.dragMoved;
           const dx = state.dragSvgDX;
           const dy = state.dragSvgDY;
+          const items = state.dragItems;
           if (moved) {
-            // Restore original attribute briefly; Swift will apply canonical transform
-            if (state.dragOrigTransform) el.setAttribute('transform', state.dragOrigTransform);
-            else el.removeAttribute('transform');
-            post({ type: 'move', id, dx, dy });
+            for (const item of items) {
+              if (item.origTransform) item.el.setAttribute('transform', item.origTransform);
+              else item.el.removeAttribute('transform');
+            }
+            if (items.length > 1) {
+              post({ type: 'multiMove', dx, dy });
+            } else {
+              post({ type: 'move', id, dx, dy });
+            }
           }
           state.dragEl = null;
+          state.dragItems = [];
           state.dragID = '';
           state.dragMoved = false;
           return;
@@ -806,14 +1128,43 @@ struct SVGCanvasView: NSViewRepresentable {
         if (e.button !== 0 || state.mode !== 'svg' || state.streaming) return;
 
         const el = pickElement(e.target);
+        const additive = e.metaKey || e.shiftKey;
         if (el) {
           const id = el.getAttribute('data-trace-id') || '';
-          if (id !== state.selectedID) {
+          if (additive) {
+            // Cmd/Shift-click toggles selection without starting a drag
+            post({ type: 'toggleSelect', id });
+            return;
+          }
+          const alreadySelected = state.selectedIDs.includes(id);
+          if (!alreadySelected) {
             state.selectedID = id;
+            state.selectedIDs = [id];
             updateOverlays();
             post({ type: 'select', id });
           }
+          const dragIDs = alreadySelected && state.selectedIDs.length > 1 ? state.selectedIDs : [id];
+          // Only drag topmost nodes in the selection (skip descendants whose ancestor is also dragged)
+          const dragSet = new Set(dragIDs);
+          const dragItems = [];
+          for (const did of dragIDs) {
+            const node = findNodeById(did);
+            if (!node) continue;
+            let anc = node.parentElement;
+            let covered = false;
+            while (anc && anc !== svgLayer) {
+              if (anc.hasAttribute && anc.hasAttribute('data-trace-id') && dragSet.has(anc.getAttribute('data-trace-id'))) {
+                covered = true;
+                break;
+              }
+              anc = anc.parentElement;
+            }
+            if (!covered) {
+              dragItems.push({ el: node, id: did, origTransform: node.getAttribute('transform') || '' });
+            }
+          }
           state.dragEl = el;
+          state.dragItems = dragItems;
           state.dragID = id;
           state.dragStartClientX = e.clientX;
           state.dragStartClientY = e.clientY;
@@ -822,12 +1173,27 @@ struct SVGCanvasView: NSViewRepresentable {
           state.dragSvgDX = 0;
           state.dragSvgDY = 0;
         } else {
-          if (state.selectedID) {
-            state.selectedID = '';
-            updateOverlays();
-            post({ type: 'select', id: '' });
-          }
+          // Begin marquee rubber-band selection on empty canvas
+          state.marqueeActive = true;
+          state.marqueeAdditive = additive;
+          state.marqueeStartX = e.clientX;
+          state.marqueeStartY = e.clientY;
         }
+      });
+
+      // Native right-click context menu directly on preview elements or empty canvas
+      viewport.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        if (state.mode !== 'svg' || state.streaming) return;
+        const el = pickElement(e.target);
+        const id = el ? (el.getAttribute('data-trace-id') || '') : '';
+        if (id && !state.selectedIDs.includes(id)) {
+          state.selectedID = id;
+          state.selectedIDs = [id];
+          updateOverlays();
+          post({ type: 'select', id });
+        }
+        post({ type: 'contextMenu', id, clientX: e.clientX, clientY: e.clientY });
       });
 
       viewport.addEventListener('wheel', (e) => {
@@ -847,15 +1213,62 @@ struct SVGCanvasView: NSViewRepresentable {
       }, { passive: false });
 
       viewport.addEventListener('dblclick', (e) => {
-        if (!pickElement(e.target)) {
+        const el = pickElement(e.target);
+        if (el) {
+          const tag = el.tagName.toLowerCase();
+          if (tag === 'text' || tag === 'tspan') {
+            const id = el.getAttribute('data-trace-id') || '';
+            if (id) {
+              state.selectedID = id;
+              updateOverlays();
+              post({ type: 'select', id });
+              post({ type: 'editText', id });
+            }
+          }
+        } else {
           fitToViewport();
         }
       });
 
       window.addEventListener('keydown', (e) => {
+        const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+        if (tag === 'input' || tag === 'textarea') return;
         if (e.code === 'Space' && !state.spaceDown) {
           state.spaceDown = true;
           viewport.classList.add('panning');
+          return;
+        }
+        if (state.mode !== 'svg' || state.streaming) return;
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+          e.preventDefault();
+          post({ type: 'action', action: 'selectAll', id: '' });
+          return;
+        }
+        if (!state.selectedID && (!state.selectedIDs || state.selectedIDs.length === 0)) return;
+        if (e.key === 'Escape') {
+          state.selectedID = '';
+          state.selectedIDs = [];
+          updateOverlays();
+          post({ type: 'select', id: '' });
+        } else if (e.key === 'Backspace' || e.key === 'Delete') {
+          e.preventDefault();
+          post({ type: 'action', action: 'delete', id: state.selectedID });
+        } else if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+          e.preventDefault();
+          const step = e.shiftKey ? 10 : 1;
+          const dx = e.key === 'ArrowLeft' ? -step : (e.key === 'ArrowRight' ? step : 0);
+          const dy = e.key === 'ArrowUp' ? -step : (e.key === 'ArrowDown' ? step : 0);
+          if (state.selectedIDs.length > 1) post({ type: 'multiMove', dx, dy });
+          else post({ type: 'move', id: state.selectedID, dx, dy });
+        } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') {
+          e.preventDefault();
+          post({ type: 'action', action: 'duplicate', id: state.selectedID });
+        } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'g') {
+          e.preventDefault();
+          post({ type: 'action', action: e.shiftKey ? 'ungroup' : 'group', id: state.selectedID });
+        } else if ((e.metaKey || e.ctrlKey) && (e.key === ']' || e.key === '[')) {
+          e.preventDefault();
+          post({ type: 'action', action: e.key === ']' ? 'forward' : 'backward', id: state.selectedID });
         }
       });
       window.addEventListener('keyup', (e) => {
@@ -898,11 +1311,10 @@ struct SVGCanvasView: NSViewRepresentable {
           if (!state.hasSVG && width > 0 && height > 0) {
             state.width = width;
             state.height = height;
-            artboard.style.width = `${width}px`;
-            artboard.style.height = `${height}px`;
           }
           applyViewVisibility();
           if (state.hasSource && !state.hasSVG) fitToViewport();
+          else applyStageTransform();
         },
         setSVG({ svg, width, height, streaming, fit }) {
           const nextSVG = svg || '';
@@ -912,21 +1324,33 @@ struct SVGCanvasView: NSViewRepresentable {
           if (width > 0 && height > 0) {
             state.width = width;
             state.height = height;
-            artboard.style.width = `${width}px`;
-            artboard.style.height = `${height}px`;
           }
           if (svgChanged) {
             state.lastRenderedSVG = nextSVG;
             svgLayer.innerHTML = nextSVG;
             const svgEl = svgLayer.querySelector('svg');
             if (svgEl) {
+              if (!svgEl.getAttribute('viewBox')) {
+                const parsePx = (v) => {
+                  if (!v) return NaN;
+                  const m = String(v).trim().match(/^(\\d+(?:\\.\\d+)?)(?:px)?$/i);
+                  return m ? parseFloat(m[1]) : NaN;
+                };
+                const rawW = parsePx(svgEl.getAttribute('width'));
+                const rawH = parsePx(svgEl.getAttribute('height'));
+                const vbW = Number.isFinite(rawW) && rawW > 0 ? rawW : width;
+                const vbH = Number.isFinite(rawH) && rawH > 0 ? rawH : height;
+                if (vbW > 0 && vbH > 0) {
+                  svgEl.setAttribute('viewBox', `0 0 ${vbW} ${vbH}`);
+                }
+              }
               svgEl.setAttribute('width', '100%');
               svgEl.setAttribute('height', '100%');
             }
           }
           applyViewVisibility();
           if (fit) fitToViewport();
-          else updateOverlays();
+          else applyStageTransform();
         },
         setViewMode({ mode, compareStyle, overlayOpacity, refit }) {
           state.mode = mode || 'svg';
@@ -935,9 +1359,44 @@ struct SVGCanvasView: NSViewRepresentable {
           applyViewVisibility();
           if (refit) fitToViewport();
         },
-        setSelection({ id }) {
+        setSelection({ id, ids }) {
           state.selectedID = id || '';
+          state.selectedIDs = Array.isArray(ids) ? ids.filter(Boolean) : (state.selectedID ? [state.selectedID] : []);
           updateOverlays();
+        },
+        alignSelection(mode) {
+          if (!state.selectedIDs || state.selectedIDs.length < 2) return;
+          const entries = [];
+          let minL = Infinity, maxR = -Infinity, minT = Infinity, maxB = -Infinity;
+          for (const id of state.selectedIDs) {
+            const el = findNodeById(id);
+            if (!el) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 && r.height === 0) continue;
+            entries.push({ id, el, r });
+            minL = Math.min(minL, r.left);
+            maxR = Math.max(maxR, r.right);
+            minT = Math.min(minT, r.top);
+            maxB = Math.max(maxB, r.bottom);
+          }
+          if (entries.length < 2) return;
+          const cx = (minL + maxR) / 2;
+          const cy = (minT + maxB) / 2;
+          const moves = [];
+          for (const item of entries) {
+            let dsx = 0, dsy = 0;
+            if (mode === 'left') dsx = minL - item.r.left;
+            else if (mode === 'right') dsx = maxR - item.r.right;
+            else if (mode === 'centerX') dsx = cx - (item.r.left + item.r.right) / 2;
+            else if (mode === 'top') dsy = minT - item.r.top;
+            else if (mode === 'bottom') dsy = maxB - item.r.bottom;
+            else if (mode === 'centerY') dsy = cy - (item.r.top + item.r.bottom) / 2;
+            if (Math.abs(dsx) > 0.05 || Math.abs(dsy) > 0.05) {
+              const d = screenDeltaToSVG(item.el, dsx, dsy);
+              moves.push({ id: item.id, dx: d.dx, dy: d.dy });
+            }
+          }
+          if (moves.length > 0) post({ type: 'batchMove', moves });
         },
         setHover({ id }) {
           state.hoveredID = id || '';

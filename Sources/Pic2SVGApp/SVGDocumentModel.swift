@@ -157,6 +157,36 @@ struct SVGTransform: Equatable {
 
 // MARK: - Layer tree projection
 
+enum SVGNewElementKind: String, CaseIterable, Identifiable {
+    case rect
+    case circle
+    case ellipse
+    case line
+    case text
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .rect: return L10n.s("矩形", "Rectangle")
+        case .circle: return L10n.s("圆形", "Circle")
+        case .ellipse: return L10n.s("椭圆", "Ellipse")
+        case .line: return L10n.s("直线", "Line")
+        case .text: return L10n.s("文本", "Text")
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .rect: return "rectangle"
+        case .circle: return "circle"
+        case .ellipse: return "oval"
+        case .line: return "line.diagonal"
+        case .text: return "textformat"
+        }
+    }
+}
+
 struct SVGNodeItem: Identifiable, Equatable {
     let id: String              // internal data-trace-id
     let parentID: String?
@@ -172,7 +202,9 @@ struct SVGNodeItem: Identifiable, Equatable {
     let textContent: String?
     let fontSize: Double?
     let fontWeight: String?
+    let textAnchor: String?
     let pathData: String?
+    let geomAttrs: [String: Double]
     let transform: SVGTransform
     let depth: Int
     let childCount: Int
@@ -254,8 +286,90 @@ final class SVGDocumentModel: ObservableObject {
         return formatted
     }
 
-    @Published var selectedNodeID: String?
+    @Published private(set) var selectedNodeIDs: Set<String> = []
+    @Published private var primarySelectedID: String?
     @Published var hoveredNodeID: String?
+
+    /// Primary selected node ID (for single-element editors).
+    /// Setting this replaces the multi-selection with a single element (or clears it).
+    var selectedNodeID: String? {
+        get {
+            if let p = primarySelectedID, selectedNodeIDs.contains(p) { return p }
+            return selectedNodeIDs.first
+        }
+        set {
+            if let id = newValue {
+                selectedNodeIDs = [id]
+                primarySelectedID = id
+            } else {
+                selectedNodeIDs = []
+                primarySelectedID = nil
+            }
+        }
+    }
+
+    var selectedNodes: [SVGNodeItem] {
+        flatNodes.filter { selectedNodeIDs.contains($0.id) }
+    }
+
+    var isMultiSelected: Bool { selectedNodeIDs.count > 1 }
+
+    /// Toggles `nodeID` in the current selection (for Cmd-click).
+    func toggleSelection(nodeID: String) {
+        if selectedNodeIDs.contains(nodeID) {
+            selectedNodeIDs.remove(nodeID)
+            if primarySelectedID == nodeID {
+                primarySelectedID = selectedNodeIDs.first
+            }
+        } else {
+            selectedNodeIDs.insert(nodeID)
+            primarySelectedID = nodeID
+        }
+    }
+
+    /// Selects a contiguous range between the primary selected item and `nodeID` (for Shift-click).
+    func selectRange(to nodeID: String, in orderedIDs: [String]) {
+        guard let anchor = selectedNodeID,
+              let a = orderedIDs.firstIndex(of: anchor),
+              let b = orderedIDs.firstIndex(of: nodeID) else {
+            selectedNodeID = nodeID
+            return
+        }
+        let lo = min(a, b)
+        let hi = max(a, b)
+        selectedNodeIDs = Set(orderedIDs[lo...hi])
+        primarySelectedID = nodeID
+    }
+
+    /// Replaces (or appends to) selection with a set of IDs (e.g., from canvas marquee drag).
+    func setSelection(_ ids: [String], additive: Bool = false) {
+        let valid = ids.filter { id in
+            guard let el = elementMap[id] else { return false }
+            return el !== xmlDoc?.rootElement()
+        }
+        if additive {
+            var next = selectedNodeIDs
+            for id in valid { next.insert(id) }
+            selectedNodeIDs = next
+            if let last = valid.last { primarySelectedID = last }
+        } else {
+            selectedNodeIDs = Set(valid)
+            primarySelectedID = valid.last
+        }
+    }
+
+    func selectAllTopLevel() {
+        guard let root = rootNode else { return }
+        let ids = root.children
+            .filter { !$0.isHidden && $0.tag != "defs" && $0.tag != "style" && $0.tag != "title" && $0.tag != "desc" }
+            .map(\.id)
+        setSelection(ids, additive: false)
+    }
+
+    func clearSelection() {
+        selectedNodeIDs = []
+        primarySelectedID = nil
+    }
 
     @Published private(set) var canUndo: Bool = false
     @Published private(set) var canRedo: Bool = false
@@ -269,7 +383,8 @@ final class SVGDocumentModel: ObservableObject {
 
     private struct Snapshot {
         let instrumentedXML: String
-        let selectedNodeID: String?
+        let selectedNodeIDs: Set<String>
+        let primarySelectedID: String?
     }
     private var undoStack: [Snapshot] = []
     private var redoStack: [Snapshot] = []
@@ -298,7 +413,8 @@ final class SVGDocumentModel: ObservableObject {
         groupCount = 0
         instrumentedSVG = ""
         cleanSVGCache = nil
-        selectedNodeID = nil
+        selectedNodeIDs = []
+        primarySelectedID = nil
         hoveredNodeID = nil
         undoStack.removeAll()
         redoStack.removeAll()
@@ -320,7 +436,8 @@ final class SVGDocumentModel: ObservableObject {
             redoStack.removeAll()
             canUndo = false
             canRedo = false
-            selectedNodeID = nil
+            selectedNodeIDs = []
+            primarySelectedID = nil
             hoveredNodeID = nil
             nextIDCounter = 1
         }
@@ -341,8 +458,9 @@ final class SVGDocumentModel: ObservableObject {
             xmlDoc = doc
             assignMissingIDs(root)
             rebuildProjection(notifyEdit: true)
-            if let sel = selectedNodeID, elementMap[sel] == nil {
-                selectedNodeID = nil
+            selectedNodeIDs = selectedNodeIDs.filter { elementMap[$0] != nil }
+            if let p = primarySelectedID, elementMap[p] == nil {
+                primarySelectedID = selectedNodeIDs.first
             }
             return nil
         } catch {
@@ -364,7 +482,7 @@ final class SVGDocumentModel: ObservableObject {
         }
         lastUndoCoalesceKey = coalesceKey
         lastUndoTime = now
-        undoStack.append(Snapshot(instrumentedXML: instrumentedSVG, selectedNodeID: selectedNodeID))
+        undoStack.append(Snapshot(instrumentedXML: instrumentedSVG, selectedNodeIDs: selectedNodeIDs, primarySelectedID: primarySelectedID))
         if undoStack.count > maxUndoDepth {
             undoStack.removeFirst(undoStack.count - maxUndoDepth)
         }
@@ -375,13 +493,13 @@ final class SVGDocumentModel: ObservableObject {
 
     func undo() {
         guard let snap = undoStack.popLast() else { return }
-        redoStack.append(Snapshot(instrumentedXML: instrumentedSVG, selectedNodeID: selectedNodeID))
+        redoStack.append(Snapshot(instrumentedXML: instrumentedSVG, selectedNodeIDs: selectedNodeIDs, primarySelectedID: primarySelectedID))
         restore(snap)
     }
 
     func redo() {
         guard let snap = redoStack.popLast() else { return }
-        undoStack.append(Snapshot(instrumentedXML: instrumentedSVG, selectedNodeID: selectedNodeID))
+        undoStack.append(Snapshot(instrumentedXML: instrumentedSVG, selectedNodeIDs: selectedNodeIDs, primarySelectedID: primarySelectedID))
         restore(snap)
     }
 
@@ -391,7 +509,8 @@ final class SVGDocumentModel: ObservableObject {
             if let root = doc.rootElement() {
                 assignMissingIDs(root)
             }
-            selectedNodeID = snap.selectedNodeID
+            selectedNodeIDs = snap.selectedNodeIDs
+            primarySelectedID = snap.primarySelectedID
             rebuildProjection(notifyEdit: true)
         }
         canUndo = !undoStack.isEmpty
@@ -498,6 +617,57 @@ final class SVGDocumentModel: ObservableObject {
         rebuildProjection(notifyEdit: true)
     }
 
+    func setTextAnchor(nodeID: String, anchor: String) {
+        guard let el = elementMap[nodeID] else { return }
+        pushUndoSnapshot()
+        if anchor.isEmpty || anchor == "start" {
+            el.removeAttribute(forName: "text-anchor")
+        } else {
+            setAttr(el, name: "text-anchor", value: anchor)
+        }
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func setAttribute(nodeID: String, name: String, value: String?, coalesceKey: String? = nil) {
+        guard let el = elementMap[nodeID] else { return }
+        pushUndoSnapshot(coalesceKey: coalesceKey)
+        if let value, !value.isEmpty {
+            setAttr(el, name: name, value: value)
+        } else {
+            el.removeAttribute(forName: name)
+        }
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func setNumericAttribute(nodeID: String, name: String, value: Double, coalesceKey: String? = nil) {
+        guard let el = elementMap[nodeID] else { return }
+        pushUndoSnapshot(coalesceKey: coalesceKey ?? "attr:\(nodeID):\(name)")
+        setAttr(el, name: name, value: formatNum(value))
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func setCanvasSize(width: Double, height: Double) {
+        guard let root = xmlDoc?.rootElement() else { return }
+        let w = max(16, width)
+        let h = max(16, height)
+        pushUndoSnapshot()
+        setAttr(root, name: "width", value: formatNum(w))
+        setAttr(root, name: "height", value: formatNum(h))
+        if let vb = root.attribute(forName: "viewBox")?.stringValue {
+            let nums = vb.replacingOccurrences(of: ",", with: " ")
+                .split(whereSeparator: { $0.isWhitespace })
+                .compactMap { Double($0) }
+            if nums.count == 4 {
+                setAttr(root, name: "viewBox", value: "\(formatNum(nums[0])) \(formatNum(nums[1])) \(formatNum(w)) \(formatNum(h))")
+            } else {
+                setAttr(root, name: "viewBox", value: "0 0 \(formatNum(w)) \(formatNum(h))")
+            }
+        } else {
+            setAttr(root, name: "viewBox", value: "0 0 \(formatNum(w)) \(formatNum(h))")
+        }
+        rebuildProjection(notifyEdit: true)
+    }
+
     func setPathData(nodeID: String, d: String) {
         guard let el = elementMap[nodeID] else { return }
         pushUndoSnapshot()
@@ -528,6 +698,101 @@ final class SVGDocumentModel: ObservableObject {
         } else {
             el.removeAttribute(forName: "transform")
         }
+        rebuildProjection(notifyEdit: true)
+    }
+
+    /// Applies an interactive transform delta (from canvas drag-resize or drag-rotate).
+    func applyTransformDelta(nodeID: String, deltaX: Double, deltaY: Double, scaleFactor: Double, rotateDelta: Double) {
+        guard let el = elementMap[nodeID], el !== xmlDoc?.rootElement() else { return }
+        pushUndoSnapshot()
+        var tf = SVGTransform.parse(el.attribute(forName: "transform")?.stringValue)
+        tf.dx += deltaX
+        tf.dy += deltaY
+        if abs(scaleFactor - 1.0) > 0.0005 {
+            tf.scale = max(0.05, min(20.0, tf.scale * scaleFactor))
+        }
+        if abs(rotateDelta) > 0.01 {
+            var nextRot = tf.rotate + rotateDelta
+            while nextRot > 180 { nextRot -= 360 }
+            while nextRot <= -180 { nextRot += 360 }
+            tf.rotate = nextRot
+        }
+        if let formatted = tf.formatted() {
+            setAttr(el, name: "transform", value: formatted)
+        } else {
+            el.removeAttribute(forName: "transform")
+        }
+        rebuildProjection(notifyEdit: true)
+    }
+
+    /// Inserts a basic vector shape or text element centered in the current viewBox.
+    func addElement(_ kind: SVGNewElementKind) {
+        guard let root = xmlDoc?.rootElement() else { return }
+        pushUndoSnapshot()
+
+        let base = min(canvasWidth, canvasHeight)
+        let cx = canvasWidth / 2
+        let cy = canvasHeight / 2
+        let el: XMLElement
+
+        switch kind {
+        case .rect:
+            let w = max(24, (base * 0.18).rounded())
+            let h = max(18, (base * 0.12).rounded())
+            el = XMLElement(name: "rect")
+            setAttr(el, name: "x", value: formatNum(cx - w / 2))
+            setAttr(el, name: "y", value: formatNum(cy - h / 2))
+            setAttr(el, name: "width", value: formatNum(w))
+            setAttr(el, name: "height", value: formatNum(h))
+            setAttr(el, name: "rx", value: formatNum(max(4, (base * 0.012).rounded())))
+            setAttr(el, name: "fill", value: "#3B82F6")
+            setAttr(el, name: "stroke", value: "#1D4ED8")
+            setAttr(el, name: "stroke-width", value: formatNum(max(1, (base * 0.004).rounded())))
+        case .circle:
+            let r = max(12, (base * 0.08).rounded())
+            el = XMLElement(name: "circle")
+            setAttr(el, name: "cx", value: formatNum(cx))
+            setAttr(el, name: "cy", value: formatNum(cy))
+            setAttr(el, name: "r", value: formatNum(r))
+            setAttr(el, name: "fill", value: "#10B981")
+            setAttr(el, name: "stroke", value: "#047857")
+            setAttr(el, name: "stroke-width", value: formatNum(max(1, (base * 0.004).rounded())))
+        case .ellipse:
+            let rx = max(18, (base * 0.11).rounded())
+            let ry = max(12, (base * 0.065).rounded())
+            el = XMLElement(name: "ellipse")
+            setAttr(el, name: "cx", value: formatNum(cx))
+            setAttr(el, name: "cy", value: formatNum(cy))
+            setAttr(el, name: "rx", value: formatNum(rx))
+            setAttr(el, name: "ry", value: formatNum(ry))
+            setAttr(el, name: "fill", value: "#F59E0B")
+            setAttr(el, name: "stroke", value: "#B45309")
+            setAttr(el, name: "stroke-width", value: formatNum(max(1, (base * 0.004).rounded())))
+        case .line:
+            let half = max(24, (base * 0.14).rounded())
+            el = XMLElement(name: "line")
+            setAttr(el, name: "x1", value: formatNum(cx - half))
+            setAttr(el, name: "y1", value: formatNum(cy))
+            setAttr(el, name: "x2", value: formatNum(cx + half))
+            setAttr(el, name: "y2", value: formatNum(cy))
+            setAttr(el, name: "stroke", value: "#374151")
+            setAttr(el, name: "stroke-width", value: formatNum(max(2, (base * 0.006).rounded())))
+            setAttr(el, name: "stroke-linecap", value: "round")
+        case .text:
+            let fs = max(14, (base * 0.04).rounded())
+            el = XMLElement(name: "text")
+            setAttr(el, name: "x", value: formatNum(cx))
+            setAttr(el, name: "y", value: formatNum(cy))
+            setAttr(el, name: "fill", value: "#111827")
+            setAttr(el, name: "font-family", value: "-apple-system, BlinkMacSystemFont, sans-serif")
+            setAttr(el, name: "font-size", value: formatNum(fs))
+            setAttr(el, name: "text-anchor", value: "middle")
+            el.stringValue = L10n.s("新文本", "New Text")
+        }
+
+        assignMissingIDs(el)
+        root.addChild(el)
+        selectedNodeID = el.attribute(forName: Self.traceIDAttr)?.stringValue
         rebuildProjection(notifyEdit: true)
     }
 
@@ -576,9 +841,37 @@ final class SVGDocumentModel: ObservableObject {
         pushUndoSnapshot()
         let targetEl = siblingElements[targetPos]
         let targetRawIdx = targetEl.index
+        let srcRawIdx = el.index
         el.detach()
-        let insertIdx = min(targetRawIdx, parent.childCount)
+        // When moving forward (down in XML), detaching shifts targetRawIdx left by 1,
+        // so inserting at targetRawIdx places `el` directly AFTER `targetEl`.
+        let insertIdx = delta > 0 ? min(targetRawIdx, parent.childCount) : min(targetRawIdx, parent.childCount)
+        _ = srcRawIdx
         parent.insertChild(el, at: insertIdx)
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func bringToFront(nodeID: String) {
+        guard let el = elementMap[nodeID],
+              el !== xmlDoc?.rootElement(),
+              let parent = el.parent as? XMLElement else { return }
+        let siblings = (parent.children ?? []).compactMap { $0 as? XMLElement }
+        guard siblings.last !== el else { return }
+        pushUndoSnapshot()
+        el.detach()
+        parent.addChild(el)
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func sendToBack(nodeID: String) {
+        guard let el = elementMap[nodeID],
+              el !== xmlDoc?.rootElement(),
+              let parent = el.parent as? XMLElement else { return }
+        let siblings = (parent.children ?? []).compactMap { $0 as? XMLElement }
+        guard siblings.first !== el else { return }
+        pushUndoSnapshot()
+        el.detach()
+        parent.insertChild(el, at: 0)
         rebuildProjection(notifyEdit: true)
     }
 
@@ -703,6 +996,246 @@ final class SVGDocumentModel: ObservableObject {
         return removed
     }
 
+    // MARK: - Batch Multi-Selection Mutations
+
+    /// Keeps only topmost selected elements (drops descendants whose ancestor is also selected)
+    /// so batch move/group/delete never double-applies transforms or detaches already-moved children.
+    private func topmostSelectedElements(from ids: Set<String>) -> [XMLElement] {
+        let root = xmlDoc?.rootElement()
+        var chosen: [XMLElement] = []
+        for id in ids {
+            guard let el = elementMap[id], el !== root else { continue }
+            var cur = el.parent
+            var hasSelectedAncestor = false
+            while let anc = cur as? XMLElement {
+                if let tid = anc.attribute(forName: Self.traceIDAttr)?.stringValue, ids.contains(tid) {
+                    hasSelectedAncestor = true
+                    break
+                }
+                cur = anc.parent
+            }
+            if !hasSelectedAncestor {
+                chosen.append(el)
+            }
+        }
+        return chosen
+    }
+
+    func applyBatchMoves(_ moves: [(id: String, dx: Double, dy: Double)]) {
+        let valid = moves.filter { (abs($0.dx) > 0.01 || abs($0.dy) > 0.01) && elementMap[$0.id] != nil && elementMap[$0.id] !== xmlDoc?.rootElement() }
+        guard !valid.isEmpty else { return }
+        pushUndoSnapshot()
+        for m in valid {
+            guard let el = elementMap[m.id] else { continue }
+            var tf = SVGTransform.parse(el.attribute(forName: "transform")?.stringValue)
+            tf.dx += m.dx
+            tf.dy += m.dy
+            if let formatted = tf.formatted() {
+                setAttr(el, name: "transform", value: formatted)
+            } else {
+                el.removeAttribute(forName: "transform")
+            }
+        }
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func translateNodes(nodeIDs: Set<String>, deltaX: Double, deltaY: Double) {
+        guard abs(deltaX) > 0.01 || abs(deltaY) > 0.01 else { return }
+        let els = topmostSelectedElements(from: nodeIDs)
+        guard !els.isEmpty else { return }
+        pushUndoSnapshot()
+        for el in els {
+            var tf = SVGTransform.parse(el.attribute(forName: "transform")?.stringValue)
+            tf.dx += deltaX
+            tf.dy += deltaY
+            if let formatted = tf.formatted() {
+                setAttr(el, name: "transform", value: formatted)
+            } else {
+                el.removeAttribute(forName: "transform")
+            }
+        }
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func setFill(nodeIDs: Set<String>, hex: String?) {
+        let els = nodeIDs.compactMap { elementMap[$0] }.filter { $0 !== xmlDoc?.rootElement() }
+        guard !els.isEmpty else { return }
+        pushUndoSnapshot(coalesceKey: "batchFill")
+        let val = (hex?.isEmpty == false) ? hex! : "none"
+        for el in els { setAttr(el, name: "fill", value: val) }
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func setStroke(nodeIDs: Set<String>, hex: String?) {
+        let els = nodeIDs.compactMap { elementMap[$0] }.filter { $0 !== xmlDoc?.rootElement() }
+        guard !els.isEmpty else { return }
+        pushUndoSnapshot(coalesceKey: "batchStroke")
+        for el in els {
+            if let hex, !hex.isEmpty {
+                setAttr(el, name: "stroke", value: hex)
+                if el.attribute(forName: "stroke-width") == nil {
+                    setAttr(el, name: "stroke-width", value: "2")
+                }
+            } else {
+                el.removeAttribute(forName: "stroke")
+                el.removeAttribute(forName: "stroke-width")
+            }
+        }
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func setStrokeWidth(nodeIDs: Set<String>, width: Double) {
+        let els = nodeIDs.compactMap { elementMap[$0] }.filter { $0 !== xmlDoc?.rootElement() }
+        guard !els.isEmpty else { return }
+        pushUndoSnapshot(coalesceKey: "batchStrokeWidth")
+        let val = formatNum(max(0, width))
+        for el in els { setAttr(el, name: "stroke-width", value: val) }
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func setOpacity(nodeIDs: Set<String>, opacity: Double) {
+        let els = nodeIDs.compactMap { elementMap[$0] }.filter { $0 !== xmlDoc?.rootElement() }
+        guard !els.isEmpty else { return }
+        let clamped = max(0, min(1, opacity))
+        pushUndoSnapshot(coalesceKey: "batchOpacity")
+        for el in els {
+            if abs(clamped - 1.0) < 0.005 {
+                el.removeAttribute(forName: "opacity")
+            } else {
+                setAttr(el, name: "opacity", value: formatNum(clamped))
+            }
+        }
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func toggleVisibility(nodeIDs: Set<String>) {
+        let els = topmostSelectedElements(from: nodeIDs)
+        guard !els.isEmpty else { return }
+        pushUndoSnapshot()
+        let shouldShow = els.allSatisfy { $0.attribute(forName: "display")?.stringValue == "none" }
+        for el in els {
+            if shouldShow { el.removeAttribute(forName: "display") }
+            else { setAttr(el, name: "display", value: "none") }
+        }
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func deleteNodes(nodeIDs: Set<String>) {
+        let els = topmostSelectedElements(from: nodeIDs)
+        guard !els.isEmpty else { return }
+        pushUndoSnapshot()
+        for el in els { el.detach() }
+        clearSelection()
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func duplicateNodes(nodeIDs: Set<String>) {
+        let orderedIDs = flatNodes.map(\.id).filter { nodeIDs.contains($0) }
+        let topmost = topmostSelectedElements(from: Set(orderedIDs))
+        guard !topmost.isEmpty else { return }
+        pushUndoSnapshot()
+        var newIDs: [String] = []
+        for el in topmost {
+            guard let parent = el.parent as? XMLElement,
+                  let copy = el.copy() as? XMLElement else { continue }
+            stripTraceIDsRecursively(copy)
+            if let oldID = copy.attribute(forName: "id")?.stringValue, !oldID.isEmpty {
+                setAttr(copy, name: "id", value: "\(oldID)-copy")
+            }
+            var tf = SVGTransform.parse(copy.attribute(forName: "transform")?.stringValue)
+            tf.dx += 16
+            tf.dy += 16
+            if let f = tf.formatted() {
+                setAttr(copy, name: "transform", value: f)
+            }
+            assignMissingIDs(copy)
+            parent.insertChild(copy, at: min(el.index + 1, parent.childCount))
+            if let nid = copy.attribute(forName: Self.traceIDAttr)?.stringValue {
+                newIDs.append(nid)
+            }
+        }
+        setSelection(newIDs, additive: false)
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func groupNodes(nodeIDs: Set<String>) {
+        let topmostSet = Set(topmostSelectedElements(from: nodeIDs).map { ObjectIdentifier($0) })
+        let topmost = flatNodes.compactMap { item -> XMLElement? in
+            guard nodeIDs.contains(item.id), let el = elementMap[item.id] else { return nil }
+            return topmostSet.contains(ObjectIdentifier(el)) ? el : nil
+        }
+        guard !topmost.isEmpty else { return }
+        if topmost.count == 1, let only = topmost.first?.attribute(forName: Self.traceIDAttr)?.stringValue {
+            wrapInGroup(nodeID: only)
+            return
+        }
+        guard let anchor = topmost.last, let parent = anchor.parent as? XMLElement else { return }
+        pushUndoSnapshot()
+        let insertAt = anchor.index
+        let group = XMLElement(name: "g")
+        setAttr(group, name: "id", value: "group-\(nextIDCounter)")
+        for el in topmost {
+            el.detach()
+            group.addChild(el)
+        }
+        assignMissingIDs(group)
+        parent.insertChild(group, at: min(insertAt, parent.childCount))
+        selectedNodeID = group.attribute(forName: Self.traceIDAttr)?.stringValue
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func moveSiblings(nodeIDs: Set<String>, delta: Int) {
+        let ordered = flatNodes.compactMap { item -> XMLElement? in
+            guard nodeIDs.contains(item.id) else { return nil }
+            return elementMap[item.id]
+        }
+        let topmost = topmostSelectedElements(from: nodeIDs)
+        let topmostSet = Set(topmost.map { ObjectIdentifier($0) })
+        let items = ordered.filter { topmostSet.contains(ObjectIdentifier($0)) }
+        guard !items.isEmpty else { return }
+        pushUndoSnapshot()
+        let iter = delta > 0 ? items.reversed() : items
+        for el in iter {
+            guard let parent = el.parent as? XMLElement else { continue }
+            let siblings = (parent.children ?? []).compactMap { $0 as? XMLElement }
+            guard let cur = siblings.firstIndex(where: { $0 === el }) else { continue }
+            let target = cur + delta
+            guard target >= 0 && target < siblings.count else { continue }
+            let targetRawIdx = siblings[target].index
+            el.detach()
+            parent.insertChild(el, at: min(targetRawIdx, parent.childCount))
+        }
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func bringToFront(nodeIDs: Set<String>) {
+        let ordered = flatNodes.compactMap { nodeIDs.contains($0.id) ? elementMap[$0.id] : nil }
+        let topmost = Set(topmostSelectedElements(from: nodeIDs).map { ObjectIdentifier($0) })
+        let items = ordered.filter { topmost.contains(ObjectIdentifier($0)) }
+        guard !items.isEmpty else { return }
+        pushUndoSnapshot()
+        for el in items {
+            guard let parent = el.parent as? XMLElement else { continue }
+            el.detach()
+            parent.addChild(el)
+        }
+        rebuildProjection(notifyEdit: true)
+    }
+
+    func sendToBack(nodeIDs: Set<String>) {
+        let ordered = flatNodes.compactMap { nodeIDs.contains($0.id) ? elementMap[$0.id] : nil }
+        let topmost = Set(topmostSelectedElements(from: nodeIDs).map { ObjectIdentifier($0) })
+        let items = ordered.filter { topmost.contains(ObjectIdentifier($0)) }
+        guard !items.isEmpty else { return }
+        pushUndoSnapshot()
+        for el in items.reversed() {
+            guard let parent = el.parent as? XMLElement else { continue }
+            el.detach()
+            parent.insertChild(el, at: 0)
+        }
+        rebuildProjection(notifyEdit: true)
+    }
+
     /// Exports a single node as a standalone SVG preserving the document viewBox.
     func standaloneSVG(for nodeID: String) -> String? {
         guard let root = xmlDoc?.rootElement(),
@@ -781,7 +1314,18 @@ final class SVGDocumentModel: ObservableObject {
             let hidden = el.attribute(forName: "display")?.stringValue == "none"
             let fontSize = el.attribute(forName: "font-size")?.stringValue.flatMap(Double.init)
             let fontWeight = el.attribute(forName: "font-weight")?.stringValue
+            let textAnchor = el.attribute(forName: "text-anchor")?.stringValue
             let pathData = tag == "path" ? el.attribute(forName: "d")?.stringValue : nil
+            var geomAttrs: [String: Double] = [:]
+            for key in ["x", "y", "width", "height", "rx", "cx", "cy", "r", "ry", "x1", "y1", "x2", "y2"] {
+                if let raw = el.attribute(forName: key)?.stringValue {
+                    let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .replacingOccurrences(of: "px", with: "")
+                    if let num = Double(cleaned) {
+                        geomAttrs[key] = num
+                    }
+                }
+            }
             let tf = SVGTransform.parse(el.attribute(forName: "transform")?.stringValue)
 
             let childEls = (el.children ?? []).compactMap { $0 as? XMLElement }
@@ -806,7 +1350,9 @@ final class SVGDocumentModel: ObservableObject {
                 textContent: textContent,
                 fontSize: fontSize,
                 fontWeight: fontWeight,
+                textAnchor: textAnchor,
                 pathData: pathData,
+                geomAttrs: geomAttrs,
                 transform: tf,
                 depth: depth,
                 childCount: children.count,

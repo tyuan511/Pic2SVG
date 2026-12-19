@@ -169,15 +169,20 @@ struct HistoryPopoverView: View {
     }
 }
 
-// MARK: - Right SVG Layers Drawer
+// MARK: - Right SVG Studio Drawer (Layers / Inspector / Palette)
 
 struct LayersDrawerView: View {
     @ObservedObject var doc: SVGDocumentModel
+    @Binding var selectedTab: InspectorTab
+    var onAlign: ((String) -> Void)? = nil
     @ObservedObject private var l10n = L10n.shared
     let onClose: () -> Void
 
     @State private var searchText = ""
     @State private var collapsedIDs: Set<String> = []
+    @State private var draggingNodeID: String?
+    @State private var renamingNode: SVGNodeItem?
+    @State private var renameDraft = ""
 
     private var visibleRows: [SVGNodeItem] {
         guard let root = doc.rootNode else { return [] }
@@ -204,28 +209,103 @@ struct LayersDrawerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(L10n.s("图层", "Layers"))
-                    .font(.system(size: 12.5, weight: .semibold))
-                if doc.elementCount > 0 {
-                    Text("\(doc.elementCount)")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
+            // Top bar: tabs + add element + close
+            HStack(spacing: 6) {
+                Picker("", selection: $selectedTab) {
+                    ForEach(InspectorTab.allCases) { tab in
+                        Text(tab.title).tag(tab)
+                    }
                 }
-                Spacer()
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help(L10n.s("收起图层", "Hide Layers"))
+                .help(L10n.s("收起侧栏", "Hide Inspector"))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+
+            Divider()
+
+            if doc.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "square.3.layers.3d")
+                        .font(.system(size: 24, weight: .light))
+                        .foregroundStyle(.tertiary)
+                    Text(L10n.s("转换后可在这里编辑图层与属性", "Vectorized layers and properties appear here"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                switch selectedTab {
+                case .layers:
+                    layersTabContent
+                case .inspector:
+                    if doc.isMultiSelected {
+                        SVGMultiSelectionInspectorView(doc: doc, onAlign: onAlign)
+                    } else if let selected = doc.selectedNode {
+                        SVGElementInspectorView(doc: doc, node: selected)
+                    } else if let root = doc.rootNode {
+                        VStack(spacing: 0) {
+                            Text(L10n.s("在画布或图层中点击元素以编辑属性", "Select an element on the canvas or in Layers to inspect"))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 14)
+                                .padding(.top, 14)
+                            SVGElementInspectorView(doc: doc, node: root)
+                        }
+                    }
+                case .palette:
+                    SVGPaletteView(doc: doc)
+                }
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+        .alert(L10n.s("重命名元素 ID", "Rename Element ID"), isPresented: Binding(get: { renamingNode != nil }, set: { if !$0 { renamingNode = nil } })) {
+            TextField(L10n.s("元素 id", "element id"), text: $renameDraft)
+            Button(L10n.s("取消", "Cancel"), role: .cancel) { renamingNode = nil }
+            Button(L10n.s("确定", "OK")) {
+                if let n = renamingNode { doc.renameNode(nodeID: n.id, newID: renameDraft) }
+                renamingNode = nil
+            }
+        }
+    }
+
+    private var layersTabContent: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text("\(doc.elementCount) " + L10n.s("元素", "items"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Menu {
+                    ForEach(SVGNewElementKind.allCases) { kind in
+                        Button {
+                            doc.addElement(kind)
+                        } label: {
+                            Label(kind.title, systemImage: kind.symbolName)
+                        }
+                    }
+                } label: {
+                    Label(L10n.s("添加", "Add"), systemImage: "plus")
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(L10n.s("添加基本图形或文本", "Add Shape or Text"))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
 
             if doc.elementCount > 12 {
                 HStack(spacing: 5) {
@@ -248,53 +328,121 @@ struct LayersDrawerView: View {
                 .padding(.vertical, 5)
                 .background(Color(nsColor: .textBackgroundColor).opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
                 .padding(.horizontal, 10)
-                .padding(.bottom, 8)
+                .padding(.bottom, 6)
             }
 
             Divider()
 
-            if doc.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "square.3.layers.3d")
-                        .font(.system(size: 24, weight: .light))
-                        .foregroundStyle(.tertiary)
-                    Text(L10n.s("转换后可在这里查看分层", "Vectorized layers appear here"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 1) {
-                        ForEach(visibleRows) { node in
-                            SimpleLayerRow(
-                                node: node,
-                                isSelected: doc.selectedNodeID == node.id,
-                                isHovered: doc.hoveredNodeID == node.id,
-                                isCollapsed: collapsedIDs.contains(node.id),
-                                showIndent: searchText.isEmpty,
-                                onToggleCollapse: {
-                                    if collapsedIDs.contains(node.id) { collapsedIDs.remove(node.id) }
-                                    else { collapsedIDs.insert(node.id) }
-                                },
-                                onSelect: { doc.selectedNodeID = node.id },
-                                onHover: { hovering in
-                                    if hovering { doc.hoveredNodeID = node.id }
-                                    else if doc.hoveredNodeID == node.id { doc.hoveredNodeID = nil }
-                                },
-                                onToggleVisibility: { doc.toggleVisibility(nodeID: node.id) },
-                                onDelete: { doc.deleteNode(nodeID: node.id) }
-                            )
+            ScrollView {
+                LazyVStack(spacing: 1) {
+                    ForEach(visibleRows) { node in
+                        let activeIDs: Set<String> = doc.selectedNodeIDs.contains(node.id) ? doc.selectedNodeIDs : [node.id]
+                        let isMulti = activeIDs.count > 1
+                        SimpleLayerRow(
+                            node: node,
+                            isSelected: doc.selectedNodeIDs.contains(node.id),
+                            isHovered: doc.hoveredNodeID == node.id,
+                            isCollapsed: collapsedIDs.contains(node.id),
+                            showIndent: searchText.isEmpty,
+                            onToggleCollapse: {
+                                if collapsedIDs.contains(node.id) { collapsedIDs.remove(node.id) }
+                                else { collapsedIDs.insert(node.id) }
+                            },
+                            onSelect: {
+                                let flags = NSApp.currentEvent?.modifierFlags ?? []
+                                if flags.contains(.command) {
+                                    doc.toggleSelection(nodeID: node.id)
+                                } else if flags.contains(.shift) {
+                                    doc.selectRange(to: node.id, in: visibleRows.map(\.id))
+                                } else {
+                                    doc.selectedNodeID = node.id
+                                }
+                            },
+                            onInspect: {
+                                if !doc.selectedNodeIDs.contains(node.id) {
+                                    doc.selectedNodeID = node.id
+                                }
+                                selectedTab = .inspector
+                            },
+                            onHover: { hovering in
+                                if hovering { doc.hoveredNodeID = node.id }
+                                else if doc.hoveredNodeID == node.id { doc.hoveredNodeID = nil }
+                            },
+                            onToggleVisibility: { doc.toggleVisibility(nodeIDs: activeIDs) },
+                            onDelete: { doc.deleteNodes(nodeIDs: activeIDs) }
+                        )
+                        .contextMenu {
+                            Button(L10n.s("编辑属性…", "Inspect…")) {
+                                if !doc.selectedNodeIDs.contains(node.id) { doc.selectedNodeID = node.id }
+                                selectedTab = .inspector
+                            }
+                            if !isMulti {
+                                Button(L10n.s("重命名 ID…", "Rename ID…")) {
+                                    renameDraft = node.elementID ?? ""
+                                    renamingNode = node
+                                }
+                            }
+                            Button(isMulti ? L10n.s("复制所选 (\(activeIDs.count)) (⌘D)", "Duplicate (\(activeIDs.count)) (⌘D)") : L10n.s("复制 (⌘D)", "Duplicate (⌘D)")) {
+                                doc.duplicateNodes(nodeIDs: activeIDs)
+                            }
+                            Divider()
+                            Button(L10n.s("置于顶层", "Bring to Front")) { doc.bringToFront(nodeIDs: activeIDs) }
+                            Button(L10n.s("上移一层 (⌘])", "Bring Forward (⌘])")) { doc.moveSiblings(nodeIDs: activeIDs, delta: 1) }
+                            Button(L10n.s("下移一层 (⌘[)", "Send Backward (⌘[)")) { doc.moveSiblings(nodeIDs: activeIDs, delta: -1) }
+                            Button(L10n.s("置于底层", "Send to Back")) { doc.sendToBack(nodeIDs: activeIDs) }
+                            Divider()
+                            if !isMulti && node.tag == "g" {
+                                Button(L10n.s("解散分组 (⌘⇧G)", "Ungroup (⌘⇧G)")) { doc.ungroup(nodeID: node.id) }
+                            } else {
+                                Button(isMulti ? L10n.s("合并成组 (\(activeIDs.count)) (⌘G)", "Group (\(activeIDs.count)) (⌘G)") : L10n.s("打包成组 (⌘G)", "Wrap in Group (⌘G)")) {
+                                    doc.groupNodes(nodeIDs: activeIDs)
+                                }
+                            }
+                            if isMulti, let onAlign {
+                                Menu(L10n.s("对齐", "Align")) {
+                                    Button(L10n.s("左对齐", "Align Left")) { onAlign("left") }
+                                    Button(L10n.s("水平居中", "Align Center H")) { onAlign("centerX") }
+                                    Button(L10n.s("右对齐", "Align Right")) { onAlign("right") }
+                                    Divider()
+                                    Button(L10n.s("顶对齐", "Align Top")) { onAlign("top") }
+                                    Button(L10n.s("垂直居中", "Align Center V")) { onAlign("centerY") }
+                                    Button(L10n.s("底对齐", "Align Bottom")) { onAlign("bottom") }
+                                }
+                            }
+                            Button(node.isHidden ? L10n.s("显示", "Show") : L10n.s("隐藏", "Hide")) {
+                                doc.toggleVisibility(nodeIDs: activeIDs)
+                            }
+                            if !isMulti {
+                                Button(L10n.s("复制元素 SVG", "Copy Element SVG")) {
+                                    if let svg = doc.standaloneSVG(for: node.id) {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(svg, forType: .string)
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button(isMulti ? L10n.s("删除所选 (\(activeIDs.count))", "Delete (\(activeIDs.count))") : L10n.s("删除", "Delete"), role: .destructive) {
+                                doc.deleteNodes(nodeIDs: activeIDs)
+                            }
+                        }
+                        .onDrag {
+                            draggingNodeID = node.id
+                            return NSItemProvider(object: node.id as NSString)
+                        }
+                        .onDrop(of: [.plainText], isTargeted: nil) { _ in
+                            guard let src = draggingNodeID, src != node.id else { return false }
+                            doc.reorderNode(sourceID: src, targetID: node.id, intoGroup: node.tag == "g")
+                            draggingNodeID = nil
+                            return true
                         }
                     }
-                    .padding(6)
                 }
-                .onTapGesture {
-                    doc.selectedNodeID = nil
-                }
+                .padding(6)
+            }
+            .onTapGesture {
+                doc.selectedNodeID = nil
             }
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
     }
 }
 
@@ -306,6 +454,7 @@ private struct SimpleLayerRow: View {
     let showIndent: Bool
     let onToggleCollapse: () -> Void
     let onSelect: () -> Void
+    let onInspect: () -> Void
     let onHover: (Bool) -> Void
     let onToggleVisibility: () -> Void
     let onDelete: () -> Void
@@ -380,7 +529,8 @@ private struct SimpleLayerRow: View {
                 .fill(isSelected ? Color.accentColor : (isHovered ? Color.primary.opacity(0.05) : Color.clear))
         )
         .opacity(node.isHidden && !isSelected ? 0.55 : 1)
-        .onTapGesture(perform: onSelect)
+        .onTapGesture(count: 2, perform: onInspect)
+        .onTapGesture(count: 1, perform: onSelect)
         .onHover(perform: onHover)
     }
 }
