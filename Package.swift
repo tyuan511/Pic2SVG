@@ -46,5 +46,9 @@ let package = Package(
             name: "Pic2SVGCheck",
             dependencies: ["Pic2SVGKit"]
         ),
+        .testTarget(
+            name: "Pic2SVGKitTests",
+            dependencies: ["Pic2SVGKit"]
+        ),
     ]
 )

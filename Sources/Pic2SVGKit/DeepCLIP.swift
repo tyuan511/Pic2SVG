@@ -26,12 +26,12 @@ final class CLIPAttention {
     let qkvProj: Linear
     let outProj: Linear
 
-    init(bag: WeightBag, prefix: String, dims: Int, numHeads: Int) {
+    init(bag: WeightBag, prefix: String, dims: Int, numHeads: Int) throws {
         self.numHeads = numHeads
         self.headDim = dims / numHeads
         self.scale = pow(Float(self.headDim), -0.5)
-        qkvProj = Linear(weight: bag.get("\(prefix).qkv_proj.weight"), bias: bag.get("\(prefix).qkv_proj.bias"))
-        outProj = Linear(weight: bag.get("\(prefix).out_proj.weight"), bias: bag.get("\(prefix).out_proj.bias"))
+        qkvProj = Linear(weight: try bag.get("\(prefix).qkv_proj.weight"), bias: try bag.get("\(prefix).qkv_proj.bias"))
+        outProj = Linear(weight: try bag.get("\(prefix).out_proj.weight"), bias: try bag.get("\(prefix).out_proj.bias"))
     }
 
     /// x: (B, L, D); full bidirectional attention (no mask).
@@ -51,9 +51,9 @@ final class CLIPMLP {
     let fc1: Linear
     let fc2: Linear
 
-    init(bag: WeightBag, prefix: String, hidden: Int, intermediate: Int) {
-        fc1 = Linear(weight: bag.get("\(prefix).fc1.weight"), bias: bag.get("\(prefix).fc1.bias"))
-        fc2 = Linear(weight: bag.get("\(prefix).fc2.weight"), bias: bag.get("\(prefix).fc2.bias"))
+    init(bag: WeightBag, prefix: String, hidden: Int, intermediate: Int) throws {
+        fc1 = Linear(weight: try bag.get("\(prefix).fc1.weight"), bias: try bag.get("\(prefix).fc1.bias"))
+        fc2 = Linear(weight: try bag.get("\(prefix).fc2.weight"), bias: try bag.get("\(prefix).fc2.bias"))
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
@@ -67,11 +67,11 @@ final class CLIPEncoderLayer {
     let layerNorm2: LN
     let mlp: CLIPMLP
 
-    init(bag: WeightBag, prefix: String, dims: Int, heads: Int, eps: Float) {
-        layerNorm1 = LN(weight: bag.get("\(prefix).layer_norm1.weight"), bias: bag.get("\(prefix).layer_norm1.bias"), eps: eps)
-        layerNorm2 = LN(weight: bag.get("\(prefix).layer_norm2.weight"), bias: bag.get("\(prefix).layer_norm2.bias"), eps: eps)
-        selfAttn = CLIPAttention(bag: bag, prefix: "\(prefix).self_attn", dims: dims, numHeads: heads)
-        mlp = CLIPMLP(bag: bag, prefix: prefix + ".mlp", hidden: dims, intermediate: SVGModelConfig.clipIntermediate)
+    init(bag: WeightBag, prefix: String, dims: Int, heads: Int, eps: Float) throws {
+        layerNorm1 = LN(weight: try bag.get("\(prefix).layer_norm1.weight"), bias: try bag.get("\(prefix).layer_norm1.bias"), eps: eps)
+        layerNorm2 = LN(weight: try bag.get("\(prefix).layer_norm2.weight"), bias: try bag.get("\(prefix).layer_norm2.bias"), eps: eps)
+        selfAttn = try CLIPAttention(bag: bag, prefix: "\(prefix).self_attn", dims: dims, numHeads: heads)
+        mlp = try CLIPMLP(bag: bag, prefix: prefix + ".mlp", hidden: dims, intermediate: SVGModelConfig.clipIntermediate)
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
@@ -89,14 +89,15 @@ final class DeepCLIPModel {
     let layers: [CLIPEncoderLayer]
     private var posCache: (tgtTokens: Int, dtype: DType, table: MLXArray)?
 
-    init(bag: WeightBag) {
-        classEmbedding = bag.get("vision_model.embeddings.class_embedding")
-        positionEmbedding = bag.get("vision_model.embeddings.position_embedding.weight")
-        preLayerNorm = LN(weight: bag.get("vision_model.pre_layrnorm.weight"), bias: bag.get("vision_model.pre_layrnorm.bias"), eps: 1e-5)
+    init(bag: WeightBag) throws {
+        classEmbedding = try bag.get("vision_model.embeddings.class_embedding")
+        positionEmbedding = try bag.get("vision_model.embeddings.position_embedding.weight")
+        preLayerNorm = LN(weight: try bag.get("vision_model.pre_layrnorm.weight"), bias: try bag.get("vision_model.pre_layrnorm.bias"), eps: 1e-5)
 
         var ls: [CLIPEncoderLayer] = []
+        ls.reserveCapacity(SVGModelConfig.clipLayers)
         for i in 0..<SVGModelConfig.clipLayers {
-            ls.append(CLIPEncoderLayer(
+            ls.append(try CLIPEncoderLayer(
                 bag: bag, prefix: "vision_model.transformer.layers.\(i)",
                 dims: SVGModelConfig.clipHidden,
                 heads: SVGModelConfig.clipHeads,

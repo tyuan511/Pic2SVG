@@ -25,7 +25,7 @@ final class ConverterViewModel: ObservableObject {
     let history = HistoryStore()
     let canvasController = SVGCanvasController()
     let downloader = ModelDownloader()
-    var updater = UpdateManager()
+    let updater = UpdateManager()
 
     // Document & workspace state
     @Published var phase: AppPhase = .idle
@@ -56,8 +56,7 @@ final class ConverterViewModel: ObservableObject {
         didSet {
             guard oldValue != modelDirectory else { return }
             UserDefaults.standard.set(modelDirectory.path, forKey: "modelDirectory")
-            generator = nil
-            loadedFrom = nil
+            invalidateGenerator()
             refreshModelStatus()
         }
     }
@@ -67,8 +66,7 @@ final class ConverterViewModel: ObservableObject {
         didSet {
             guard oldValue != legacyPrecision else { return }
             UserDefaults.standard.set(legacyPrecision.rawValue, forKey: "precision")
-            generator = nil
-            loadedFrom = nil
+            invalidateGenerator()
             refreshModelStatus()
         }
     }
@@ -77,11 +75,21 @@ final class ConverterViewModel: ObservableObject {
     @Published var lastError: String?
 
     private var lastPreviewAt = Date.distantPast
+    private var previewer = SVGExtract.PartialPreviewer()
+    @Published private(set) var cachedPreviewSVG = ""
     private var generator: SVGGenerator?
     private var loadedFrom: URL?
+    private var loadedPrecision: Precision?
     private var worker: Task<Void, Never>?
     private var saveDebounceTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
+
+    private func invalidateGenerator() {
+        generator?.stopRequested = true
+        generator = nil
+        loadedFrom = nil
+        loadedPrecision = nil
+    }
 
     init() {
         let saved = UserDefaults.standard.string(forKey: "modelDirectory")
@@ -103,23 +111,10 @@ final class ConverterViewModel: ObservableObject {
         }
         refreshModelStatus()
 
-        svgDoc.onDocumentEdited = { [weak self] cleanXML in
+        svgDoc.onDocumentEdited = { [weak self] in
             guard let self else { return }
-            self.svgText = cleanXML
-            self.scheduleHistorySave(cleanXML)
+            self.scheduleHistorySave()
         }
-
-        history.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-
-        svgDoc.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
-
-        updater.objectWillChange
-            .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
 
         updater.startDailyCheckLoop()
 
@@ -148,7 +143,7 @@ final class ConverterViewModel: ObservableObject {
 
     var activeCanvasSVG: String {
         if isBusy {
-            return SVGExtract.partialPreview(from: previewText) ?? ""
+            return cachedPreviewSVG
         }
         return svgDoc.instrumentedSVG
     }
@@ -225,8 +220,7 @@ final class ConverterViewModel: ObservableObject {
     func handleModelDeleted(at directory: URL) {
         let target = directory.standardizedFileURL
         if loadedFrom?.standardizedFileURL == target || modelDirectory.standardizedFileURL == target {
-            generator = nil
-            loadedFrom = nil
+            invalidateGenerator()
         }
         refreshModelStatus()
     }
@@ -426,7 +420,9 @@ final class ConverterViewModel: ObservableObject {
             showDownloader = true
             return
         }
-        worker?.cancel()
+        let previousWorker = worker
+        generator?.stopRequested = true
+        previousWorker?.cancel()
         rawText = ""
         svgText = nil
         svgDoc.clear()
@@ -434,23 +430,29 @@ final class ConverterViewModel: ObservableObject {
         displaySpeed = 0
         tokens = 0
         previewText = ""
+        cachedPreviewSVG = ""
+        previewer.reset()
+        lastPreviewAt = .distantPast
         lastStats = nil
         lastError = nil
         canvasMode = .svg
-        if generator != nil && loadedFrom == modelDirectory {
+        if generator != nil && loadedFrom == modelDirectory && loadedPrecision == legacyPrecision {
             phase = .encoding
         } else {
             phase = .loadingModel(L10n.s("正在加载模型权重…", "Loading model weights…"))
         }
 
-        worker = Task { [weak self] in
-            guard let self else { return }
+        let runTask = Task { [weak self] in
+            // Wait for any previous generation task to exit cleanly before touching
+            // shared generator / KVCache buffers.
+            await previousWorker?.value
+            guard let self, !Task.isCancelled else { return }
             do {
                 let gen = try await self.ensureGenerator()
                 guard !Task.isCancelled else { return }
                 self.phase = .encoding
                 let stream = AsyncStream<StreamEvent> { continuation in
-                    Task.detached(priority: .userInitiated) {
+                    let producer = Task.detached(priority: .userInitiated) {
                         do {
                             _ = try gen.run(imageURL: url) { event in
                                 switch event {
@@ -469,6 +471,10 @@ final class ConverterViewModel: ObservableObject {
                         }
                         continuation.finish()
                     }
+                    continuation.onTermination = { _ in
+                        gen.stopRequested = true
+                        producer.cancel()
+                    }
                 }
                 var bufferedRaw = ""
                 for await event in stream {
@@ -481,11 +487,14 @@ final class ConverterViewModel: ObservableObject {
                         let interval: TimeInterval = n < 500 ? 0.10 : (n < 2000 ? 0.25 : 0.50)
                         if now.timeIntervalSince(self.lastPreviewAt) > interval {
                             self.lastPreviewAt = now
-                            self.rawText = bufferedRaw
                             self.tokens = n
-                            self.previewText = bufferedRaw
                             self.tokensPerSecond = tps
                             self.displaySpeed = self.displaySpeed * 0.85 + tps * 0.15
+                            self.rawText = bufferedRaw
+                            self.previewText = bufferedRaw
+                            if let preview = self.previewer.update(raw: bufferedRaw) {
+                                self.cachedPreviewSVG = preview
+                            }
                         }
                     case .finished(let stats):
                         self.rawText = bufferedRaw
@@ -493,6 +502,12 @@ final class ConverterViewModel: ObservableObject {
                         self.tokensPerSecond = stats.tokensPerSecond
                         self.displaySpeed = stats.tokensPerSecond
                         self.previewText = bufferedRaw
+                        if stats.stopReason == .cancelled {
+                            self.cachedPreviewSVG = ""
+                            self.previewer.reset()
+                            self.phase = .idle
+                            continue
+                        }
                         if let svg = SVGExtract.extract(from: self.rawText) {
                             _ = self.svgDoc.load(svgString: svg, resetHistory: true)
                             let clean = self.svgDoc.cleanSVG.isEmpty ? svg : self.svgDoc.cleanSVG
@@ -530,6 +545,7 @@ final class ConverterViewModel: ObservableObject {
                 self.lastError = error.localizedDescription
             }
         }
+        worker = runTask
     }
 
     enum StreamEvent {
@@ -541,14 +557,17 @@ final class ConverterViewModel: ObservableObject {
 
     func stop() {
         generator?.stopRequested = true
+        worker?.cancel()
     }
 
-    private func scheduleHistorySave(_ cleanXML: String) {
+    private func scheduleHistorySave() {
         guard let recordID = currentRecordID else { return }
         saveDebounceTask?.cancel()
         saveDebounceTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 400_000_000)
             guard !Task.isCancelled, let self else { return }
+            let cleanXML = self.svgDoc.cleanSVG
+            self.svgText = cleanXML
             self.history.updateSVG(
                 id: recordID,
                 svg: cleanXML,
@@ -568,15 +587,14 @@ final class ConverterViewModel: ObservableObject {
     }
 
     private func ensureGenerator() async throws -> SVGGenerator {
-        if let g = generator, loadedFrom == modelDirectory {
+        let prec = legacyPrecision
+        if let g = generator, loadedFrom == modelDirectory, loadedPrecision == prec {
             g.reset()
             return g
         }
-        generator = nil
-        loadedFrom = nil
+        invalidateGenerator()
         phase = .loadingModel(L10n.s("正在加载模型权重…", "Loading model weights…"))
         let dir = modelDirectory
-        let prec = legacyPrecision
         let gen = try await Task.detached(priority: .userInitiated) { [weak self] () -> SVGGenerator in
             MLX.Memory.cacheLimit = 512 * 1024 * 1024
             let model = try UnlimitedSVGModel.load(modelDir: dir, precision: prec) { message in
@@ -590,6 +608,7 @@ final class ConverterViewModel: ObservableObject {
         }.value
         generator = gen
         loadedFrom = dir
+        loadedPrecision = prec
         return gen
     }
 

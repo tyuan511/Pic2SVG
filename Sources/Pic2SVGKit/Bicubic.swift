@@ -71,40 +71,59 @@ private func cubicWeight(_ t: MLXArray, a: Float) -> MLXArray {
 // MARK: - Pillow-compatible CPU bicubic resize (Float32 RGB planes)
 
 public enum PILResize {
+    private struct FlatTable {
+        let offsets: [Int]
+        let counts: [Int]
+        let indices: [Int32]
+        let weights: [Float]
+    }
+
     /// Resize an interleaved RGB Float32 image (values 0...255) with Pillow "BICUBIC" semantics.
     /// Pillow scales the filter support by 1/scale when downscaling (antialiased) and uses a = -0.5.
     public static func resize(_ src: [Float], width: Int, height: Int,
                               toWidth: Int, toHeight: Int) -> [Float] {
         precondition(src.count == width * height * 3)
-        // Precompute per-axis tables: for each output coord, the list of (input index, weight).
-        func table(inN: Int, outN: Int) -> [(idx: [Int], w: [Float])] {
-            var tables: [(idx: [Int], w: [Float])] = []
-            tables.reserveCapacity(outN)
+        // Precompute flat per-axis tables to avoid per-pixel array ARC traffic.
+        func table(inN: Int, outN: Int) -> FlatTable {
+            var offsets: [Int] = []
+            var counts: [Int] = []
+            var indices: [Int32] = []
+            var weights: [Float] = []
+            offsets.reserveCapacity(outN)
+            counts.reserveCapacity(outN)
             let scale = Float(outN) / Float(inN)
             let filterScale: Float = scale < 1.0 ? 1.0 / scale : 1.0
             let support: Float = 2.0 * filterScale
             let a: Float = -0.5
+            let estTaps = max(5, Int(ceil(support * 2.0)) + 2)
+            indices.reserveCapacity(outN * estTaps)
+            weights.reserveCapacity(outN * estTaps)
             for o in 0..<outN {
                 let center = (Float(o) + 0.5) / scale - 0.5
                 let start = Int(floor(center - support)) + 1
                 let end = Int(floor(center + support)) + 1   // exclusive
-                var idx: [Int] = []
-                var w: [Float] = []
+                let base = indices.count
+                var sum: Float = 0
                 for p in start..<end {
                     let d = Float(p) - center
                     let wt = cubic(d / filterScale, a: a)
                     let cp = min(max(p, 0), inN - 1)
-                    idx.append(cp)
-                    w.append(wt)
+                    indices.append(Int32(cp))
+                    weights.append(wt)
+                    sum += wt
                 }
+                let count = indices.count - base
                 // Pillow accumulates in bounds and normalizes by the weight sum.
-                let sum = w.reduce(0, +)
                 if abs(sum) > 1e-8 {
-                    w = w.map { $0 / sum }
+                    let invSum = 1.0 / sum
+                    for k in base..<(base + count) {
+                        weights[k] *= invSum
+                    }
                 }
-                tables.append((idx, w))
+                offsets.append(base)
+                counts.append(count)
             }
-            return tables
+            return FlatTable(offsets: offsets, counts: counts, indices: indices, weights: weights)
         }
 
         let ty = table(inN: height, outN: toHeight)
@@ -114,23 +133,36 @@ public enum PILResize {
         var mid = [Float](repeating: 0, count: height * toWidth * 3)
         src.withUnsafeBufferPointer { sb in
             mid.withUnsafeMutableBufferPointer { mb in
-                let srcPtr = sb.baseAddress!
-                let dstPtr = mb.baseAddress!
-                DispatchQueue.concurrentPerform(iterations: height) { y in
-                    let rowSrc = y * width
-                    let rowDst = y * toWidth
-                    for ox in 0..<toWidth {
-                        let (idx, w) = tx[ox]
-                        var r: Float = 0, g: Float = 0, b: Float = 0
-                        for k in 0..<idx.count {
-                            let s = (rowSrc + idx[k]) * 3
-                            let wt = w[k]
-                            r += srcPtr[s] * wt
-                            g += srcPtr[s + 1] * wt
-                            b += srcPtr[s + 2] * wt
+                tx.offsets.withUnsafeBufferPointer { txOff in
+                    tx.counts.withUnsafeBufferPointer { txCnt in
+                        tx.indices.withUnsafeBufferPointer { txIdx in
+                            tx.weights.withUnsafeBufferPointer { txW in
+                                let srcPtr = sb.baseAddress!
+                                let dstPtr = mb.baseAddress!
+                                let offPtr = txOff.baseAddress!
+                                let cntPtr = txCnt.baseAddress!
+                                let idxPtr = txIdx.baseAddress!
+                                let wPtr = txW.baseAddress!
+                                DispatchQueue.concurrentPerform(iterations: height) { y in
+                                    let rowSrc = y * width
+                                    var d = y * toWidth * 3
+                                    for ox in 0..<toWidth {
+                                        let base = offPtr[ox]
+                                        let cnt = cntPtr[ox]
+                                        var r: Float = 0, g: Float = 0, b: Float = 0
+                                        for k in base..<(base + cnt) {
+                                            let s = (rowSrc + Int(idxPtr[k])) * 3
+                                            let wt = wPtr[k]
+                                            r += srcPtr[s] * wt
+                                            g += srcPtr[s + 1] * wt
+                                            b += srcPtr[s + 2] * wt
+                                        }
+                                        dstPtr[d] = r; dstPtr[d + 1] = g; dstPtr[d + 2] = b
+                                        d += 3
+                                    }
+                                }
+                            }
                         }
-                        let d = (rowDst + ox) * 3
-                        dstPtr[d] = r; dstPtr[d + 1] = g; dstPtr[d + 2] = b
                     }
                 }
             }
@@ -140,23 +172,36 @@ public enum PILResize {
         var dst = [Float](repeating: 0, count: toHeight * toWidth * 3)
         mid.withUnsafeBufferPointer { mb in
             dst.withUnsafeMutableBufferPointer { db in
-                let midPtr = mb.baseAddress!
-                let dstPtr = db.baseAddress!
-                DispatchQueue.concurrentPerform(iterations: toHeight) { oy in
-                    let (idx, w) = ty[oy]
-                    let rowDst = oy * toWidth
-                    for x in 0..<toWidth {
-                        var r: Float = 0, g: Float = 0, b: Float = 0
-                        for k in 0..<idx.count {
-                            let s = (idx[k] * toWidth + x) * 3
-                            let wt = w[k]
-                            r += midPtr[s] * wt
-                            g += midPtr[s + 1] * wt
-                            b += midPtr[s + 2] * wt
+                ty.offsets.withUnsafeBufferPointer { tyOff in
+                    ty.counts.withUnsafeBufferPointer { tyCnt in
+                        ty.indices.withUnsafeBufferPointer { tyIdx in
+                            ty.weights.withUnsafeBufferPointer { tyW in
+                                let midPtr = mb.baseAddress!
+                                let dstPtr = db.baseAddress!
+                                let offPtr = tyOff.baseAddress!
+                                let cntPtr = tyCnt.baseAddress!
+                                let idxPtr = tyIdx.baseAddress!
+                                let wPtr = tyW.baseAddress!
+                                DispatchQueue.concurrentPerform(iterations: toHeight) { oy in
+                                    let base = offPtr[oy]
+                                    let cnt = cntPtr[oy]
+                                    let rowDst = oy * toWidth
+                                    for x in 0..<toWidth {
+                                        var r: Float = 0, g: Float = 0, b: Float = 0
+                                        for k in base..<(base + cnt) {
+                                            let s = (Int(idxPtr[k]) * toWidth + x) * 3
+                                            let wt = wPtr[k]
+                                            r += midPtr[s] * wt
+                                            g += midPtr[s + 1] * wt
+                                            b += midPtr[s + 2] * wt
+                                        }
+                                        let o = (rowDst + x) * 3
+                                        // Pillow stores uint8: clip overshoot/undershoot, round half up.
+                                        dstPtr[o] = clip8(r); dstPtr[o + 1] = clip8(g); dstPtr[o + 2] = clip8(b)
+                                    }
+                                }
+                            }
                         }
-                        let o = (rowDst + x) * 3
-                        // Pillow stores uint8: clip overshoot/undershoot, round half up.
-                        dstPtr[o] = clip8(r); dstPtr[o + 1] = clip8(g); dstPtr[o + 2] = clip8(b)
                     }
                 }
             }

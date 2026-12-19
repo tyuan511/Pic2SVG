@@ -6,6 +6,8 @@ import Pic2SVGKit
 
 struct SettingsView: View {
     @EnvironmentObject var vm: ConverterViewModel
+    @EnvironmentObject var history: HistoryStore
+    @EnvironmentObject var updater: UpdateManager
     @ObservedObject private var l10n = L10n.shared
     @State private var showModelSheet = false
 
@@ -21,14 +23,14 @@ struct SettingsView: View {
                         Text(lang.menuTitle).tag(lang)
                     }
                 }
-                Toggle(L10n.s("打开时及每天自动检查更新", "Check for updates on launch & daily"), isOn: $vm.updater.autoCheckEnabled)
+                Toggle(L10n.s("打开时及每天自动检查更新", "Check for updates on launch & daily"), isOn: $updater.autoCheckEnabled)
                 LabeledContent(L10n.s("当前版本", "Version")) {
                     HStack(spacing: 8) {
-                        Text("v\(vm.updater.currentVersion)")
+                        Text("v\(updater.currentVersion)")
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                         Button(L10n.s("检查更新…", "Check for Updates…")) {
-                            Task { await vm.updater.checkForUpdates(userInitiated: true) }
+                            Task { await updater.checkForUpdates(userInitiated: true) }
                         }
                         .controlSize(.small)
                     }
@@ -94,11 +96,11 @@ struct SettingsView: View {
             Section(L10n.s("历史记录", "History")) {
                 LabeledContent(L10n.s("本地缓存", "Local Cache")) {
                     HStack(spacing: 8) {
-                        Text(L10n.s("\(vm.history.records.count) 条转换记录", "\(vm.history.records.count) conversions"))
+                        Text(L10n.s("\(history.records.count) 条转换记录", "\(history.records.count) conversions"))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                         Button(L10n.s("打开目录", "Open Folder")) {
-                            NSWorkspace.shared.open(vm.history.directory)
+                            NSWorkspace.shared.open(history.directory)
                         }
                         .controlSize(.small)
                     }

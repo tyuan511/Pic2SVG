@@ -15,7 +15,6 @@ enum Bench {
 
     static func run(modelDir: URL, image: URL, precision: Precision, cacheMiB: Int?, steps: Int) throws {
         if let m = cacheMiB { MLX.Memory.cacheLimit = m * 1_048_576 }
-        if let v = ProcessInfo.processInfo.environment["BIAS_VARIANT"], let iv = Int(v) { SAMAttention.biasVariant = iv }
         if let c = ProcessInfo.processInfo.environment["CHUNK"], let ic = Int(c) { SAMAttention.chunkSize = ic }
         let visionDType: DType
         if ProcessInfo.processInfo.environment["VISION_FP16"] == "1" {

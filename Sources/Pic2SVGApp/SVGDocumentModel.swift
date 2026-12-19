@@ -92,20 +92,15 @@ struct SVGTransform: Equatable {
         abs(dx) < 0.001 && abs(dy) < 0.001 && abs(rotate) < 0.001 && abs(scale - 1) < 0.0005 && extraPrefix.isEmpty
     }
 
+    private static let transformRegex = try! NSRegularExpression(pattern: #"([a-zA-Z]+)\s*\(([^)]*)\)"#)
+
     static func parse(_ raw: String?) -> SVGTransform {
         guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return SVGTransform()
         }
         var result = SVGTransform()
-        var remaining = raw
-
-        let pattern = #"([a-zA-Z]+)\s*\(([^)]*)\)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            result.extraPrefix = raw
-            return result
-        }
         let ns = raw as NSString
-        let matches = regex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+        let matches = transformRegex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
         var extras: [String] = []
 
         for m in matches {
@@ -128,8 +123,7 @@ struct SVGTransform: Equatable {
                 extras.append(ns.substring(with: m.range))
             }
         }
-        remaining = extras.joined(separator: " ")
-        result.extraPrefix = remaining
+        result.extraPrefix = extras.joined(separator: " ")
         return result
     }
 
@@ -247,8 +241,18 @@ final class SVGDocumentModel: ObservableObject {
     @Published private(set) var elementCount: Int = 0
     @Published private(set) var groupCount: Int = 0
     @Published private(set) var instrumentedSVG: String = ""
-    @Published private(set) var cleanSVG: String = ""
     @Published private(set) var revision: Int = 0
+    private var cleanSVGCache: String?
+
+    /// Lazily serialized pretty-printed SVG without internal `data-trace-id` attributes.
+    /// Avoids deep-copying and formatting the entire XML tree on every interactive edit.
+    var cleanSVG: String {
+        if let cached = cleanSVGCache { return cached }
+        guard let root = xmlDoc?.rootElement() else { return "" }
+        let formatted = makeCleanSVG(from: root)
+        cleanSVGCache = formatted
+        return formatted
+    }
 
     @Published var selectedNodeID: String?
     @Published var hoveredNodeID: String?
@@ -256,8 +260,8 @@ final class SVGDocumentModel: ObservableObject {
     @Published private(set) var canUndo: Bool = false
     @Published private(set) var canRedo: Bool = false
 
-    /// Called whenever the user mutates the document (used for history auto-save).
-    var onDocumentEdited: ((String) -> Void)?
+    /// Called whenever the user mutates the document (used for debounced history auto-save).
+    var onDocumentEdited: (() -> Void)?
 
     private var xmlDoc: XMLDocument?
     private var elementMap: [String: XMLElement] = [:]
@@ -293,7 +297,7 @@ final class SVGDocumentModel: ObservableObject {
         elementCount = 0
         groupCount = 0
         instrumentedSVG = ""
-        cleanSVG = ""
+        cleanSVGCache = nil
         selectedNodeID = nil
         hoveredNodeID = nil
         undoStack.removeAll()
@@ -850,11 +854,11 @@ final class SVGDocumentModel: ObservableObject {
             .sorted { $0.count > $1.count || ($0.count == $1.count && $0.hex < $1.hex) }
 
         instrumentedSVG = serializeElement(root, pretty: false)
-        cleanSVG = makeCleanSVG(from: root)
+        cleanSVGCache = nil
         revision &+= 1
 
         if notifyEdit {
-            onDocumentEdited?(cleanSVG)
+            onDocumentEdited?()
         }
     }
 

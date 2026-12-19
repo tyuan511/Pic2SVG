@@ -30,6 +30,9 @@ struct Pic2SVGApp: App {
         WindowGroup("Pic2SVG") {
             ContentView()
                 .environmentObject(model)
+                .environmentObject(model.svgDoc)
+                .environmentObject(model.history)
+                .environmentObject(model.updater)
                 .frame(minWidth: 780, minHeight: 540)
                 .onAppear { appDelegate.viewModel = model }
         }
@@ -103,6 +106,8 @@ struct Pic2SVGApp: App {
         Settings {
             SettingsView()
                 .environmentObject(model)
+                .environmentObject(model.history)
+                .environmentObject(model.updater)
         }
     }
 }

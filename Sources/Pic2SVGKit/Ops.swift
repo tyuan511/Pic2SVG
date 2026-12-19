@@ -33,9 +33,9 @@ struct Conv2 {
     let stride: Int
     let padding: Int
 
-    init(bag: WeightBag, key: String, stride: Int = 1, padding: Int = 0, bias: Bool) {
-        self.weight = bag.get(key)
-        self.bias = bias ? bag.get(key.replacingOccurrences(of: ".weight", with: ".bias")) : nil
+    init(bag: WeightBag, key: String, stride: Int = 1, padding: Int = 0, bias: Bool) throws {
+        self.weight = try bag.get(key)
+        self.bias = bias ? try bag.get(key.replacingOccurrences(of: ".weight", with: ".bias")) : nil
         self.stride = stride
         self.padding = padding
     }
@@ -132,9 +132,9 @@ struct QLinear {
     /// unless the bag already holds a quantized tensor (`base.scales` present).
     /// When `targetBits` is provided and lower than a pre-quantized tensor's bit width,
     /// dequantizes and re-quantizes once at load time.
-    init(bag: WeightBag, key: String, quantize: Bool, targetBits: Int = 8) {
+    init(bag: WeightBag, key: String, quantize: Bool, targetBits: Int = 8) throws {
         let base = key.hasSuffix(".weight") ? String(key.dropLast(7)) : key
-        let w = bag.get(base + ".weight")
+        let w = try bag.get(base + ".weight")
         let b = bag.optional(base + ".bias")
         let gs = 64
         if let sc = bag.optional(base + ".scales") {
@@ -179,9 +179,9 @@ struct QEmbedding {
     let groupSize = 64
     let bits = 8
 
-    init(bag: WeightBag, key: String, quantize: Bool) {
+    init(bag: WeightBag, key: String, quantize: Bool) throws {
         let base = key.hasSuffix(".weight") ? String(key.dropLast(7)) : key
-        let weight = bag.get(base + ".weight")
+        let weight = try bag.get(base + ".weight")
         if let sc = bag.optional(base + ".scales") {
             dense = nil; wq = weight; scales = sc; biases = bag.optional(base + ".biases") ?? MLXArray(0)
         } else if quantize {

@@ -56,6 +56,7 @@ public final class Pic2SVGTokenizer {
         let tokenizer: Pic2SVGTokenizer
         var pending: [Int] = []
         public private(set) var text = ""
+        public private(set) var tail = ""
 
         init(_ tokenizer: Pic2SVGTokenizer) {
             self.tokenizer = tokenizer
@@ -69,8 +70,14 @@ public final class Pic2SVGTokenizer {
             if delta.hasSuffix("\u{FFFD}") {
                 return ""                       // incomplete UTF-8; keep buffering
             }
-            pending.removeAll()
+            pending.removeAll(keepingCapacity: true)
             text += delta
+            if !delta.isEmpty {
+                tail += delta
+                if tail.utf8.count > 256 {
+                    tail = String(tail.suffix(128))
+                }
+            }
             return delta
         }
 
@@ -80,11 +87,13 @@ public final class Pic2SVGTokenizer {
             let delta = tokenizer.tokenizer.decode(tokens: pending, skipSpecialTokens: false)
             pending.removeAll()
             text += delta
+            if !delta.isEmpty {
+                tail += delta
+                if tail.utf8.count > 256 {
+                    tail = String(tail.suffix(128))
+                }
+            }
             return delta
-        }
-
-        public var tail: String {
-            String(text.suffix(256))
         }
     }
 

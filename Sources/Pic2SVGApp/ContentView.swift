@@ -8,13 +8,16 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @EnvironmentObject var vm: ConverterViewModel
+    @EnvironmentObject var svgDoc: SVGDocumentModel
+    @EnvironmentObject var history: HistoryStore
+    @EnvironmentObject var updater: UpdateManager
     @ObservedObject private var l10n = L10n.shared
     @Environment(\.colorScheme) private var scheme
     @State private var dropTargeted = false
     @State private var copiedFlash = false
 
     private var shouldShowLayersPanel: Bool {
-        vm.showLayers && !vm.svgDoc.isEmpty && !vm.isBusy && vm.canvasMode != .code
+        vm.showLayers && !svgDoc.isEmpty && !vm.isBusy && vm.canvasMode != .code
     }
 
     var body: some View {
@@ -24,7 +27,7 @@ struct ContentView: View {
 
             if shouldShowLayersPanel {
                 Divider()
-                LayersDrawerView(doc: vm.svgDoc) {
+                LayersDrawerView(doc: svgDoc) {
                     withAnimation(.easeInOut(duration: 0.18)) { vm.showLayers = false }
                 }
                 .frame(width: 232)
@@ -73,8 +76,8 @@ struct ContentView: View {
                 }
             )
         }
-        .sheet(isPresented: $vm.updater.showUpdateSheet) {
-            UpdateSheet(updater: vm.updater)
+        .sheet(isPresented: $updater.showUpdateSheet) {
+            UpdateSheet(updater: updater)
         }
         .alert(L10n.s("提示", "Notice"), isPresented: Binding(get: { vm.lastError != nil }, set: { if !$0 { vm.lastError = nil } })) {
             Button(L10n.s("好", "OK")) { vm.lastError = nil }
@@ -89,12 +92,12 @@ struct ContentView: View {
         ZStack {
             if !vm.hasAnyDocument {
                 welcomeView
-            } else if vm.canvasMode == .code && !vm.svgDoc.isEmpty {
-                CodeEditorView(doc: vm.svgDoc)
+            } else if vm.canvasMode == .code && !svgDoc.isEmpty {
+                CodeEditorView(doc: svgDoc)
             } else {
                 SVGCanvasView(
                     svgContent: vm.activeCanvasSVG,
-                    svgRevision: vm.svgDoc.revision,
+                    svgRevision: svgDoc.revision,
                     isStreaming: vm.isBusy,
                     sourceImageDataURL: vm.sourceImageDataURL,
                     canvasWidth: vm.activeCanvasWidth,
@@ -104,12 +107,12 @@ struct ContentView: View {
                     overlayOpacity: vm.overlayOpacity,
                     background: vm.canvasBackground,
                     isDarkChrome: scheme == .dark,
-                    selectedNodeID: vm.svgDoc.selectedNodeID,
-                    hoveredNodeID: vm.svgDoc.hoveredNodeID,
+                    selectedNodeID: svgDoc.selectedNodeID,
+                    hoveredNodeID: svgDoc.hoveredNodeID,
                     controller: vm.canvasController,
-                    onSelectNode: { id in vm.svgDoc.selectedNodeID = id },
-                    onHoverNode: { id in vm.svgDoc.hoveredNodeID = id },
-                    onMoveNode: { id, dx, dy in vm.svgDoc.translateNode(nodeID: id, deltaX: dx, deltaY: dy) }
+                    onSelectNode: { id in svgDoc.selectedNodeID = id },
+                    onHoverNode: { id in svgDoc.hoveredNodeID = id },
+                    onMoveNode: { id, dx, dy in svgDoc.translateNode(nodeID: id, deltaX: dx, deltaY: dy) }
                 )
 
                 // Top streaming pill while generating
@@ -194,14 +197,14 @@ struct ContentView: View {
                     )
             )
 
-            if !vm.history.sortedRecords.isEmpty {
+            if !history.sortedRecords.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 12) {
                         Text(L10n.s("最近记录", "Recent"))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        if vm.history.sortedRecords.count > 4 {
+                        if history.sortedRecords.count > 4 {
                             Button(L10n.s("查看全部", "Show All")) {
                                 withAnimation(.easeInOut(duration: 0.18)) { vm.showHistory = true }
                             }
@@ -211,7 +214,7 @@ struct ContentView: View {
                         }
                         Button(L10n.s("清除", "Clear")) {
                             withAnimation(.easeInOut(duration: 0.18)) {
-                                vm.history.clearAll()
+                                history.clearAll()
                                 vm.currentRecordID = nil
                             }
                         }
@@ -221,7 +224,7 @@ struct ContentView: View {
                     }
 
                     HStack(spacing: 10) {
-                        ForEach(vm.history.sortedRecords.prefix(4)) { rec in
+                        ForEach(history.sortedRecords.prefix(4)) { rec in
                             Button {
                                 vm.openHistoryRecord(rec)
                             } label: {
@@ -229,7 +232,7 @@ struct ContentView: View {
                                     ZStack {
                                         RoundedRectangle(cornerRadius: 7, style: .continuous)
                                             .fill(scheme == .dark ? Color(white: 0.13) : Color.white)
-                                        if let img = vm.history.thumbnail(for: rec) {
+                                        if let img = history.thumbnail(for: rec) {
                                             Image(nsImage: img)
                                                 .resizable()
                                                 .scaledToFit()
@@ -337,7 +340,7 @@ struct ContentView: View {
     private var bottomFloatingBar: some View {
         if vm.isBusy {
             EmptyView()
-        } else if vm.svgDoc.isEmpty && vm.imageThumbnail != nil {
+        } else if svgDoc.isEmpty && vm.imageThumbnail != nil {
             // Pre-conversion bar
             HStack(spacing: 12) {
                 Text(L10n.s("已选择图片", "Image ready"))
@@ -359,10 +362,10 @@ struct ContentView: View {
             .background(.regularMaterial, in: Capsule())
             .overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
             .shadow(color: .black.opacity(0.1), radius: 10, y: 3)
-        } else if !vm.svgDoc.isEmpty {
-            if let selected = vm.svgDoc.selectedNode, selected.tag != "svg", vm.canvasMode == .svg {
+        } else if !svgDoc.isEmpty {
+            if let selected = svgDoc.selectedNode, selected.tag != "svg", vm.canvasMode == .svg {
                 // Contextual Quick-Edit bar for the clicked SVG element
-                QuickElementEditBar(doc: vm.svgDoc, node: selected)
+                QuickElementEditBar(doc: svgDoc, node: selected)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             } else {
                 // Clean default result bar
@@ -418,9 +421,9 @@ struct ContentView: View {
             // Center / Fit + Zoom readout
             QuickZoomReadout(controller: vm.canvasController)
 
-            if vm.svgDoc.canUndo {
+            if svgDoc.canUndo {
                 Divider().frame(height: 14)
-                Button { vm.svgDoc.undo() } label: {
+                Button { svgDoc.undo() } label: {
                     Image(systemName: "arrow.uturn.backward")
                         .font(.system(size: 11.5))
                         .frame(width: 22, height: 22)
@@ -463,7 +466,7 @@ struct ContentView: View {
             }
             .help(L10n.s("历史记录 (⌘⌥H)", "History (⌘⌥H)"))
             .popover(isPresented: $vm.showHistory, arrowEdge: .bottom) {
-                HistoryPopoverView(history: vm.history) {
+                HistoryPopoverView(history: history) {
                     vm.showHistory = false
                 }
                 .environmentObject(vm)
@@ -485,7 +488,7 @@ struct ContentView: View {
         }
 
         ToolbarItem(placement: .principal) {
-            if !vm.svgDoc.isEmpty && !vm.isBusy {
+            if !svgDoc.isEmpty && !vm.isBusy {
                 Picker(L10n.s("视图", "View"), selection: $vm.canvasMode) {
                     Text(L10n.s("结果", "Result")).tag(CanvasMode.svg)
                     if vm.imageThumbnail != nil {
@@ -512,7 +515,7 @@ struct ContentView: View {
                         Text("BF16").tag(Precision.bf16)
                     }
                 }
-                if vm.imageURL != nil && !vm.svgDoc.isEmpty {
+                if vm.imageURL != nil && !svgDoc.isEmpty {
                     Divider()
                     Button(L10n.s("重新转换当前图片", "Re-vectorize Image")) { vm.convert() }
                 }
@@ -524,7 +527,7 @@ struct ContentView: View {
                 }
                 Divider()
                 Button(L10n.s("检查更新…", "Check for Updates…")) {
-                    Task { await vm.updater.checkForUpdates(userInitiated: true) }
+                    Task { await updater.checkForUpdates(userInitiated: true) }
                 }
                 SettingsLink { Text(L10n.s("设置…", "Settings…")) }
             } label: {
@@ -532,7 +535,7 @@ struct ContentView: View {
             }
             .disabled(vm.isBusy)
 
-            if !vm.svgDoc.isEmpty && !vm.isBusy {
+            if !svgDoc.isEmpty && !vm.isBusy {
                 Menu {
                     Button(L10n.s("保存 SVG…", "Save SVG…")) { vm.saveSVGWithPanel() }
                     Button(L10n.s("复制 SVG 代码", "Copy SVG Code")) { vm.copySVG() }

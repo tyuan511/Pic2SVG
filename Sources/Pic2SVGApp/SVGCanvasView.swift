@@ -537,6 +537,7 @@ struct SVGCanvasView: NSViewRepresentable {
         dragSvgDY: 0,
         hasSVG: false,
         hasSource: false,
+        lastRenderedSVG: '',
         isFitted: true,
         lastVW: 0,
         lastVH: 0
@@ -904,19 +905,24 @@ struct SVGCanvasView: NSViewRepresentable {
           if (state.hasSource && !state.hasSVG) fitToViewport();
         },
         setSVG({ svg, width, height, streaming, fit }) {
+          const nextSVG = svg || '';
+          const svgChanged = state.lastRenderedSVG !== nextSVG;
           state.streaming = !!streaming;
-          state.hasSVG = !!(svg && svg.trim().length > 0);
+          state.hasSVG = nextSVG.trim().length > 0;
           if (width > 0 && height > 0) {
             state.width = width;
             state.height = height;
             artboard.style.width = `${width}px`;
             artboard.style.height = `${height}px`;
           }
-          svgLayer.innerHTML = svg || '';
-          const svgEl = svgLayer.querySelector('svg');
-          if (svgEl) {
-            svgEl.setAttribute('width', '100%');
-            svgEl.setAttribute('height', '100%');
+          if (svgChanged) {
+            state.lastRenderedSVG = nextSVG;
+            svgLayer.innerHTML = nextSVG;
+            const svgEl = svgLayer.querySelector('svg');
+            if (svgEl) {
+              svgEl.setAttribute('width', '100%');
+              svgEl.setAttribute('height', '100%');
+            }
           }
           applyViewVisibility();
           if (fit) fitToViewport();

@@ -123,28 +123,30 @@ Key implementation details:
 
 - **On-the-fly checkpoint remapping**: Loads official `baidu/Unlimited-SVG` safetensors directly by stacking the 64 MoE expert matrices and converting 4-D convolutions to NHWC at load time, with optional one-time cached `INT8` quantization.
 - **Pixel-exact preprocessing**: Matches Pillow's `BICUBIC` resampling kernel and uint8 rounding (`1.9e-5` pixel MAE vs. reference).
-- **Pipelined MoE decoding**: Queues the next GPU step with `asyncEval` while consuming the current token and uses sorted `gatherMM` during prefill.
-- **Memory-bounded SAM attention**: Chunks 16,384-token global attention relative position bias in 1,024-query blocks to keep peak unified memory low.
+- **Pipelined MoE decoding**: Queues the next GPU step with `asyncEval` while consuming the current token, compiles the `N = 1` MoE router (`compiledDecodeMoEGate`), and omits `lhsIndices` on sorted prefill so MLX dispatches the tiled `gather_qmm_rhs` / `gather_mm_rhs` kernel (~3× faster prefill).
+- **Fused SAM FlashAttention Metal kernel**: Computes 2D decomposed relative position bias on the fly inside a `simdgroup_matrix` online-softmax kernel (`sam_fused_relpos_fa_32x32`), eliminating the 192 MiB/chunk bias materialization (~48 GiB DRAM traffic across the 4 global blocks), chunking overhead, and post-attention transpose.
 
 ## Benchmarks
 
-Measured back-to-back on **Apple M2 (16 GB)** using `examples/chart.png` (417 tokens; full methodology in [docs/BENCHMARK.md](docs/BENCHMARK.md)):
+Measured back-to-back on **Apple M4 (16 GB)** using `examples/chart.png` (416–450 tokens; full methodology and optimization breakdown in [docs/BENCHMARK.md](docs/BENCHMARK.md)):
 
 | Implementation | Model Load | Vision Encode | Prefill | Decode | Total Time | Peak Memory |
 |---|---:|---:|---:|---:|---:|---:|
-| Official PyTorch · MPS · BF16 | — | 14.3 s | 8.2 s | 27.7 tok/s | 37.6 s | ~8.8 GiB |
-| Official PyTorch · CPU · BF16 † | — | 270.0 s | 25.0 s | 19.5 tok/s | 309.0 s | — |
-| Reference Python MLX · BF16 | — | 5.5 s | 1.6 s | 54.9 tok/s | 14.7 s | 7.3 GiB |
-| Reference Python MLX · INT8 | — | 5.6 s | 1.4 s | 92–104 tok/s | 11.5 s | 4.6 GiB |
-| **Pic2SVGKit (Swift) · BF16** | 2.5–5.0 s | 5.2–5.8 s | 1.6 s | 46–60 tok/s | 13–15 s | ~8.2 GB |
-| **Pic2SVGKit (Swift) · INT8** | **1.9 s** (cached) | 5.0–5.2 s | 1.7 s | **95–102 tok/s** | **~11 s** | **~5–6 GB** |
-| **Pic2SVGKit (Swift) · INT4 Experts** | **1.2–1.4 s** | **4.7–5.3 s** | 1.8–2.1 s | **106–118 tok/s** | **10.6–11.7 s** | **~3–4 GB** |
+| Official PyTorch · MPS · BF16 | 17.4 s | 8.32 s | 7.49 s | 35.2 tok/s | 27.7 s | ~9.4 GB footprint |
+| Official PyTorch · CPU · BF16 † | 2.3 s | 178.90 s | 18.22 s | 26.5 tok/s | 208.3 s | ~7.2 GB RSS |
+| Reference Python MLX · BF16 | 2.3 s | 3.48 s | 0.65 s | 75.0 tok/s | 9.7 s | ~7.8 GB GPU / 8.9 GB |
+| Reference Python MLX · INT8 + pipeline | 2.9 s | 2.98 s | 0.78 s | 134.7 tok/s | 6.9 s | ~5.1 GB GPU / 10.2 GB |
+| **Pic2SVGKit (Swift) · BF16** | 2.5 s | **2.44–2.65 s** | **0.68–0.70 s** | **76.7–79.5 tok/s** | **8.4–8.8 s** | **~8.3 GB** footprint |
+| **Pic2SVGKit (Swift) · INT8** | **0.8–1.3 s** (cached) | **2.38–2.49 s** | **0.35–0.39 s** | **134.3–136.6 tok/s** | **5.8–6.0 s** | **~5.6 GB** footprint |
+| **Pic2SVGKit (Swift) · INT4 Experts** | **0.5–0.9 s** (cached) | **2.36–2.49 s** | **0.33–0.35 s** | **165.7–172.0 tok/s** | **5.3–5.4 s** | **~4.3 GB** footprint |
 
-- **vs. Official PyTorch on Mac**: 2.6× faster vision encoding, 5× faster prefill, and 2× faster decoding over MPS (~30× end-to-end over CPU).
-- **INT8 Quantization**: ~2× decode throughput (`95–102 tok/s`) and lower peak memory (`~5–6 GB` vs. `~8.2 GB` in BF16), making 16 GB Macs comfortable. First-run on-disk INT8 cache creation takes ~10 s (~3.7 GB).
-- **Per-image Time Breakdown (INT8)**: Vision encoding (~45%, compute-bound across four 16,384-token global attention blocks), decoding (~35%), and prefill (~15%).
+- **vs. Official PyTorch on Mac**: Over MPS, BF16 delivers ~3.2× faster vision encoding, ~10.8× faster prefill, 2.2× faster decoding, and ~3.2× faster end-to-end generation (**~27×–48×** end-to-end over CPU on `testdata.png`).
+- **vs. Reference Python MLX**: Faster vision encoding (`2.38 s` vs. `2.98 s` in INT8; `2.44 s` vs. `3.48 s` in BF16), **~2× faster prefill** (`0.35 s` vs. `0.78 s`), faster cached cold start (`0.5–1.3 s` vs. `2.9 s`), and ~45% lower process peak memory footprint in INT8 (`~5.6 GB` vs. `~10.2 GB`).
+- **Quantization Gains**: `INT8` speeds up decoding by 1.7× (`134–137 tok/s`) and cuts peak memory from `~8.3 GB` to `~5.6 GB`; `INT4 Experts` reaches `166–172 tok/s` at `~4.3 GB` peak memory.
+- **Opt-in Fast / Long-Context Modes** (env vars, defaults unchanged): `LM_HEAD_BITS=4` reaches `177–186 tok/s` in INT4e (`5.1–5.3 s` total, `4.26 GB`); `LM_HEAD_BITS=4 MLP_BITS=4` reaches `194–197 tok/s` (`5.0 s` total, up to `201 tok/s` on `testdata.png`); `KV_BITS=4|8` cuts 8k–16k token attention time by **1.5×–2.8×** (e.g. `L=16,384`: `8.43 ms → 3.22 ms` at 4-bit).
+- **Per-image Time Breakdown (INT8)**: Decoding (~52%), vision encoding (~41%, compute-bound across four 16,384-token global attention blocks), and prefill (~6%).
 
-<sub>† Measured on `examples/testdata.png` (257 tokens). On the 15-node cloud architecture diagram shown above (`Xylolabs/Unlimited-SVG-MLX-8bit`), `pic2svg` completed on M2 in 2.0 s load + 4.99 s vision encode + 1.77 s prefill + 4,296 tokens at 74.6 tok/s.</sub>
+<sub>† Measured on `examples/testdata.png` (PyTorch CPU: 208.3 s / 295 tok; Swift BF16: 7.65 s / 298 tok, INT8: 5.09 s / 294 tok, INT4e: 4.34 s / 246 tok).</sub>
 
 ## Attribution & Dependencies
 

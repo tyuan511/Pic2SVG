@@ -45,16 +45,16 @@ public final class UnlimitedSVGModel {
     let dtype: DType
     let visionDType: DType
 
-    init(bag: WeightBag, dtype: DType, visionDType: DType = .bfloat16) {
-        language = DeepseekLanguageModel(bag: bag)
-        sam = SAMEncoder(bag: bag)
-        clip = DeepCLIPModel(bag: bag)
-        projector = Linear(weight: bag.get("projector.weight"), bias: bag.get("projector.bias"))
+    init(bag: WeightBag, dtype: DType, visionDType: DType = .bfloat16) throws {
+        language = try DeepseekLanguageModel(bag: bag)
+        sam = try SAMEncoder(bag: bag)
+        clip = try DeepCLIPModel(bag: bag)
+        projector = Linear(weight: try bag.get("projector.weight"), bias: try bag.get("projector.bias"))
         let defaultLMHeadBits = bag.expertBits == 4 ? 6 : 8
         let lmHeadBits = ProcessInfo.processInfo.environment["LM_HEAD_BITS"].flatMap { Int($0) } ?? defaultLMHeadBits
-        lmHead = QLinear(bag: bag, key: "lm_head.weight", quantize: bag.quantizeLanguage, targetBits: lmHeadBits)
-        imageNewline = bag.get("image_newline")
-        viewSeparator = bag.get("view_seperator")
+        lmHead = try QLinear(bag: bag, key: "lm_head.weight", quantize: bag.quantizeLanguage, targetBits: lmHeadBits)
+        imageNewline = try bag.get("image_newline")
+        viewSeparator = try bag.get("view_seperator")
         self.dtype = dtype
         self.visionDType = visionDType
 
@@ -127,8 +127,8 @@ public final class UnlimitedSVGModel {
             let rawArrays = try loadMLXWeightFiles(modelDir: modelDir, fallback: fallback,
                                                    precision: mlxPrecision, progress: progress)
             let arrays = try remapMLXWeights(rawArrays, quantizedExpertBits: mlxPrecision == .bf16 ? nil : mlxPrecision.expertBits)
-            return modelFromWeights(arrays, dtype: dtype, visionDType: visionDType,
-                                    precision: mlxPrecision, progress: progress)
+            return try modelFromWeights(arrays, dtype: dtype, visionDType: visionDType,
+                                        precision: mlxPrecision, progress: progress)
         }
 
         let shard = FileManager.default.fileExists(atPath: primary.path) ? primary : fallback
@@ -148,7 +148,7 @@ public final class UnlimitedSVGModel {
         converted = castVisionWeights(converted, to: visionDType)
         let bag = WeightBag(converted)
         progress?("构建模型…")
-        let model = UnlimitedSVGModel(bag: bag, dtype: dtype, visionDType: visionDType)
+        let model = try UnlimitedSVGModel(bag: bag, dtype: dtype, visionDType: visionDType)
         converted.removeAll()
         bag.release()
         progress?("预分配显存…")
@@ -171,7 +171,7 @@ public final class UnlimitedSVGModel {
         guard precision.quantizesLanguage else { return (false, 0) }
         let f = cacheDirectory(for: modelDir, precision: precision).appendingPathComponent("model.safetensors")
         let size = (try? FileManager.default.attributesOfItem(atPath: f.path)[.size] as? Int64) ?? 0
-        let minimumSize: Int64 = precision == .int4experts ? 2_700_000_000 : 3_500_000_000
+        let minimumSize: Int64 = precision == .int4experts ? 2_500_000_000 : 3_500_000_000
         return (size >= minimumSize, size)
     }
 
@@ -201,7 +201,7 @@ public final class UnlimitedSVGModel {
             let bag = WeightBag(converted)
             bag.quantizeLanguage = true
             bag.expertBits = precision.expertBits
-            let model = UnlimitedSVGModel(bag: bag, dtype: dtype, visionDType: .bfloat16)
+            let model = try UnlimitedSVGModel(bag: bag, dtype: dtype, visionDType: .bfloat16)
             converted.removeAll()
             bag.release()
             MLX.eval(model.allEval())
@@ -214,27 +214,27 @@ public final class UnlimitedSVGModel {
             _ = try? FileManager.default.replaceItemAt(cacheFile, withItemAt: tmp)
             MLX.Memory.clearCache()
             if visionDType != .bfloat16 {
-                return modelFromWeights(try MLX.loadArrays(url: cacheFile), dtype: dtype,
-                                        visionDType: visionDType, precision: precision, progress: progress)
+                return try modelFromWeights(try MLX.loadArrays(url: cacheFile), dtype: dtype,
+                                            visionDType: visionDType, precision: precision, progress: progress)
             }
             return model
         }
         progress?("读取量化缓存 (\(precision == .int4experts ? "约 3 GB" : "约 4.6 GB"))…")
         let arrays = try MLX.loadArrays(url: cacheFile)
-        return modelFromWeights(arrays, dtype: dtype, visionDType: visionDType,
-                                precision: precision, progress: progress)
+        return try modelFromWeights(arrays, dtype: dtype, visionDType: visionDType,
+                                    precision: precision, progress: progress)
     }
 
     private static func modelFromWeights(_ arrays: [String: MLXArray], dtype: DType,
                                          visionDType: DType,
                                          precision: Precision,
-                                         progress: ((String) -> Void)?) -> UnlimitedSVGModel {
+                                         progress: ((String) -> Void)?) throws -> UnlimitedSVGModel {
         var typed = castVisionWeights(arrays, to: visionDType)
         let bag = WeightBag(typed)
         bag.quantizeLanguage = precision.quantizesLanguage
         bag.expertBits = precision.expertBits
         progress?("构建模型…")
-        let model = UnlimitedSVGModel(bag: bag, dtype: dtype, visionDType: visionDType)
+        let model = try UnlimitedSVGModel(bag: bag, dtype: dtype, visionDType: visionDType)
         typed.removeAll()
         bag.release()
         progress?("预分配显存…")

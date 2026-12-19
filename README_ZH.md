@@ -123,28 +123,30 @@ Sources/
 
 - **权重在线重映射**：直接读取官方 `baidu/Unlimited-SVG` safetensors，加载时自动堆叠 64 个 MoE 专家矩阵并将 4-D 卷积转为 NHWC，无需离线转换。
 - **像素级预处理对齐**：复刻 Pillow `BICUBIC` 重采样核函数与 uint8 取整逻辑，与参考实现像素 MAE 达 `1.9e-5`。
-- **流水线 MoE 解码**：prefill 阶段按专家排序执行 `gatherMM`，解码阶段通过 `asyncEval` 提前排队下一步 GPU 计算。
-- **可控显存的 SAM 全局注意力**：对 16,384 token 的相对位置偏置按 1,024 查询分块计算，降低峰值内存占用。
+- **流水线 MoE 解码**：解码阶段通过 `asyncEval` 提前排队下一步 GPU 计算，编译 `N = 1` MoE 路由（`compiledDecodeMoEGate`）；prefill 排序路径省略 `lhsIndices`，解锁 MLX `gather_qmm_rhs` / `gather_mm_rhs` 分块核（Prefill 提速约 3×）。
+- **融合 SAM FlashAttention Metal Kernel**：在 `simdgroup_matrix` + online softmax 内核（`sam_fused_relpos_fa_32x32`）中实时计算并叠加 2D 分解式相对位置偏置，彻底消除每块 192 MiB bias 张量物化（4 个全局块合计约 48 GiB DRAM 流量）、分块拼接以及注意力后的转置拷贝。
 
 ## 性能基准
 
-在 **Apple M2（16 GB）** 上使用 `examples/chart.png`（417 tokens）背靠背实测（完整测试方法见 [docs/BENCHMARK.md](docs/BENCHMARK.md)）：
+在 **Apple M4（16 GB）** 上使用 `examples/chart.png`（416–450 tokens）背靠背实测（完整测试方法与优化拆解见 [docs/BENCHMARK.md](docs/BENCHMARK.md)）：
 
 | 实现方案 | 模型加载 | 视觉编码 | Prefill | 解码速度 | 总耗时 | 峰值内存 |
 |---|---:|---:|---:|---:|---:|---:|
-| 官方 PyTorch · MPS · BF16 | — | 14.3 s | 8.2 s | 27.7 tok/s | 37.6 s | ~8.8 GiB |
-| 官方 PyTorch · CPU · BF16 † | — | 270.0 s | 25.0 s | 19.5 tok/s | 309.0 s | — |
-| 参考 Python MLX · BF16 | — | 5.5 s | 1.6 s | 54.9 tok/s | 14.7 s | 7.3 GiB |
-| 参考 Python MLX · INT8 | — | 5.6 s | 1.4 s | 92–104 tok/s | 11.5 s | 4.6 GiB |
-| **Pic2SVGKit (Swift) · BF16** | 2.5–5.0 s | 5.2–5.8 s | 1.6 s | 46–60 tok/s | 13–15 s | ~8.2 GB |
-| **Pic2SVGKit (Swift) · INT8** | **1.9 s**（缓存后） | 5.0–5.2 s | 1.7 s | **95–102 tok/s** | **~11 s** | **~5–6 GB** |
-| **Pic2SVGKit (Swift) · INT4 专家** | **1.2–1.4 s** | **4.7–5.3 s** | 1.8–2.1 s | **106–118 tok/s** | **10.6–11.7 s** | **~3–4 GB** |
+| 官方 PyTorch · MPS · BF16 | 17.4 s | 8.32 s | 7.49 s | 35.2 tok/s | 27.7 s | ~9.4 GB footprint |
+| 官方 PyTorch · CPU · BF16 † | 2.3 s | 178.90 s | 18.22 s | 26.5 tok/s | 208.3 s | ~7.2 GB RSS |
+| 参考 Python MLX · BF16 | 2.3 s | 3.48 s | 0.65 s | 75.0 tok/s | 9.7 s | ~7.8 GB GPU / 8.9 GB |
+| 参考 Python MLX · INT8 + pipeline | 2.9 s | 2.98 s | 0.78 s | 134.7 tok/s | 6.9 s | ~5.1 GB GPU / 10.2 GB |
+| **Pic2SVGKit (Swift) · BF16** | 2.5 s | **2.44–2.65 s** | **0.68–0.70 s** | **76.7–79.5 tok/s** | **8.4–8.8 s** | **~8.3 GB** footprint |
+| **Pic2SVGKit (Swift) · INT8** | **0.8–1.3 s**（缓存后） | **2.38–2.49 s** | **0.35–0.39 s** | **134.3–136.6 tok/s** | **5.8–6.0 s** | **~5.6 GB** footprint |
+| **Pic2SVGKit (Swift) · INT4 专家** | **0.5–0.9 s**（缓存后） | **2.36–2.49 s** | **0.33–0.35 s** | **165.7–172.0 tok/s** | **5.3–5.4 s** | **~4.3 GB** footprint |
 
-- **对比官方 PyTorch（Mac）**：相对 MPS，视觉编码提速 2.6×、Prefill 提速 5×、解码提速 2×；相对 CPU 端到端提速约 30×。
-- **INT8 量化收益**：解码速度翻倍（`95–102 tok/s`），峰值内存降至约 `5–6 GB`，16 GB 内存 Mac 可稳定流畅运行；首次使用时会在模型目录生成 `pic2svg-int8/` 磁盘缓存（约 3.7 GB，耗时约 10 s）。
-- **单图耗时构成（INT8）**：视觉编码约占 45%（4 个 16,384-token 全局注意力块，属算力受限，随 GPU 规模线性提升）、解码约 35%、Prefill 约 15%。
+- **对比官方 PyTorch（Mac）**：相对 MPS，BF16 视觉编码提速约 3.2×、Prefill 提速约 10.8×、解码提速 2.2×、端到端提速约 3.2×；相对 CPU（`testdata.png`）端到端提速约 **27×–48×**。
+- **对比参考 Python MLX**：视觉编码更快（INT8 `2.38 s` vs `2.98 s`，BF16 `2.44 s` vs `3.48 s`），Prefill 快约 **2×**（`0.35 s` vs `0.78 s`），缓存加载更快（`0.5–1.3 s` vs `2.9 s`），且 INT8 进程峰值内存 footprint 降低约 45%（`~5.6 GB` vs `~10.2 GB`）。
+- **量化收益**：`INT8` 解码提速 1.7×（`134–137 tok/s`），峰值内存从 `~8.3 GB` 降至 `~5.6 GB`；`INT4 专家` 达到 `166–172 tok/s`，峰值内存降至 `~4.3 GB`。
+- **可选极速 / 长上下文模式**（通过环境变量启用，默认值不变）：INT4e 下 `LM_HEAD_BITS=4` 可达 `177–186 tok/s`（总耗时 `5.1–5.3 s`，`4.26 GB`）；`LM_HEAD_BITS=4 MLP_BITS=4` 可达 `194–197 tok/s`（总耗时 `5.0 s`，`testdata.png` 最高 `201 tok/s`）；长图可启用 `KV_BITS=4|8` 将 8k–16k token 注意力耗时压低 **1.5×–2.8×**（如 `L=16,384`：`8.43 ms → 3.22 ms`）。
+- **单图耗时构成（INT8）**：解码约占 52%、视觉编码约占 41%（4 个 16,384-token 全局注意力块，属算力受限）、Prefill 约占 6%。
 
-<sub>† 使用 `examples/testdata.png`（257 tokens）测试。上方展示的 15 节点云架构图（`Xylolabs/Unlimited-SVG-MLX-8bit`）在 M2 上实测：加载 2.0 s + 视觉编码 4.99 s + Prefill 1.77 s + 生成 4,296 tokens（74.6 tok/s）。</sub>
+<sub>† 使用 `examples/testdata.png` 测试（PyTorch CPU：208.3 s / 295 tok；Swift BF16：7.65 s / 298 tok、INT8：5.09 s / 294 tok、INT4e：4.34 s / 246 tok）。</sub>
 
 ## 致谢与依赖
 

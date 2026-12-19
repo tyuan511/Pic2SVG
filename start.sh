@@ -45,15 +45,23 @@ fi
 
 if [[ "$BUILD" -eq 1 ]]; then
     echo "▶ 编译 Pic2SVGApp ($CONFIG)..."
-    swift build -c "$CONFIG" --product Pic2SVGApp
+    swift build --build-system swiftbuild -c "$CONFIG" --product Pic2SVGApp
 
-    BIN_DIR=".build/$CONFIG"
+    BIN_DIR="$(swift build --build-system swiftbuild -c "$CONFIG" --show-bin-path)"
+    METAL_BUNDLE="$BIN_DIR/mlx-swift_Cmlx.bundle"
+    if [[ ! -d "$METAL_BUNDLE" ]]; then
+        METAL_BUNDLE="$(find .build -name "mlx-swift_Cmlx.bundle" -type d | head -n 1)"
+    fi
+    if [[ -z "$METAL_BUNDLE" || ! -d "$METAL_BUNDLE" ]]; then
+        echo "错误: 在 $BIN_DIR 或 .build 下未找到 mlx-swift_Cmlx.bundle" >&2
+        exit 1
+    fi
     rm -rf "$APP"
     mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
     cp "$BIN_DIR/Pic2SVGApp" "$APP/Contents/MacOS/Pic2SVG"
     cp Resources/Info.plist "$APP/Contents/"
     cp Resources/AppIcon.icns "$APP/Contents/Resources/"
-    cp -R "$BIN_DIR/mlx-swift_Cmlx.bundle" "$APP/Contents/Resources/"
+    cp -R "$METAL_BUNDLE" "$APP/Contents/Resources/mlx-swift_Cmlx.bundle"
     codesign --force --sign - --entitlements /dev/null "$APP" 2>/dev/null || true
 fi
 

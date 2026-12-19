@@ -19,17 +19,17 @@ public final class WeightBag {
     }
 
     /// Fetch a required tensor.
-    public func get(_ key: String) -> MLXArray {
+    public func get(_ key: String) throws -> MLXArray {
         guard let w = weights[key] else {
-            fatalError("WeightBag: missing weight \(key)")
+            throw Pic2SVGError.badCheckpoint("缺少权重张量: \(key)")
         }
         consumed.insert(key)
         return w
     }
 
     /// Fetch a linear weight and its optional bias. Reports both as consumed.
-    public func linear(_ key: String) -> (weight: MLXArray, bias: MLXArray?) {
-        let w = get(key)
+    public func linear(_ key: String) throws -> (weight: MLXArray, bias: MLXArray?) {
+        let w = try get(key)
         let biasKey = key.components(separatedBy: ".").dropLast().joined(separator: ".") + ".bias"
         let b = optional(biasKey)
         return (w, b)
@@ -37,8 +37,9 @@ public final class WeightBag {
 
     /// Fetch an optional tensor (nil if absent).
     public func optional(_ key: String) -> MLXArray? {
-        guard weights[key] != nil else { return nil }
-        return get(key)
+        guard let w = weights[key] else { return nil }
+        consumed.insert(key)
+        return w
     }
 
     /// Drops all held tensors (after the model has been constructed).

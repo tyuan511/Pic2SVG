@@ -8,14 +8,45 @@ import MLXNN
 
 // MARK: - KV cache
 
+public struct QuantizedTensor {
+    public let weight: MLXArray
+    public let scales: MLXArray
+    public let biases: MLXArray
+}
+
 public final class KVCache {
+    /// Global KV cache quantization bit width (`0` = BF16, `8` = INT8 group-64, `4` = INT4 group-64).
+    /// Read from `KV_BITS` env var by default so long SVG generations can trade negligible
+    /// precision for 1.5–2.8× faster attention and 47–72% less KV memory.
+    public static var defaultBits: Int = {
+        guard let raw = ProcessInfo.processInfo.environment["KV_BITS"],
+              let v = Int(raw), v == 4 || v == 8 else { return 0 }
+        return v
+    }()
+    public static let groupSize = 64
+
     private var keys: MLXArray?
     private var values: MLXArray?
+    private var qKeys: QuantizedTensor?
+    private var qValues: QuantizedTensor?
+    public let bits: Int
     public private(set) var offset = 0
     private let step: Int
 
-    public init(step: Int = 1024) {
+    public init(step: Int = 1024, bits: Int = KVCache.defaultBits) {
         self.step = step
+        self.bits = (bits == 4 || bits == 8) ? bits : 0
+    }
+
+    private func computeNewCapacity(currentCap: Int, required: Int) -> Int {
+        // Grow geometrically (2048 → 4096 → 8192 → …) to avoid repeated full copies
+        // on long SVG generations, capped at contextLength.
+        var newCap = max(2048, currentCap == 0 ? required + step : currentCap * 2)
+        while newCap < required { newCap *= 2 }
+        if newCap > SVGModelConfig.contextLength && required <= SVGModelConfig.contextLength {
+            newCap = SVGModelConfig.contextLength
+        }
+        return newCap
     }
 
     public func update(keys newK: MLXArray, values newV: MLXArray) -> (MLXArray, MLXArray) {
@@ -23,11 +54,11 @@ public final class KVCache {
         let numNew = newK.dim(2)
         if keys == nil || (prev + numNew) > keys!.dim(2) {
             let b = newK.dim(0), heads = newK.dim(1), hd = newK.dim(3)
-            let needed = keys == nil ? max(2048, numNew + step) : numNew
-            let nSteps = (step + needed - 1) / step
-            let alloc = nSteps * step
-            let nk = MLX.zeros([b, heads, alloc, hd], dtype: newK.dtype)
-            let nv = MLX.zeros([b, heads, alloc, hd], dtype: newV.dtype)
+            let required = prev + numNew
+            let newCap = computeNewCapacity(currentCap: keys?.dim(2) ?? 0, required: required)
+            let addLen = newCap - prev
+            let nk = MLX.zeros([b, heads, addLen, hd], dtype: newK.dtype)
+            let nv = MLX.zeros([b, heads, addLen, hd], dtype: newV.dtype)
             if let oldK = keys, let oldV = values {
                 let trimmedK = prev != oldK.dim(2) ? oldK[0..., 0..., 0..<prev, 0...] : oldK
                 let trimmedV = prev != oldV.dim(2) ? oldV[0..., 0..., 0..<prev, 0...] : oldV
@@ -44,6 +75,64 @@ public final class KVCache {
         return (keys![.ellipsis, 0..<offset, 0...], values![.ellipsis, 0..<offset, 0...])
     }
 
+    /// Append BF16 K/V into group-64 affine quantized backing buffers and return
+    /// sliced `(qKeys, qValues)` covering `0..<offset`.
+    public func updateQuantized(keys newK: MLXArray, values newV: MLXArray) -> (QuantizedTensor, QuantizedTensor) {
+        let prev = offset
+        let numNew = newK.dim(2)
+        let (kq, ks, kbRaw) = MLX.quantized(newK, groupSize: Self.groupSize, bits: bits, mode: .affine)
+        let (vq, vs, vbRaw) = MLX.quantized(newV, groupSize: Self.groupSize, bits: bits, mode: .affine)
+        let kb = kbRaw ?? MLX.zeros(ks.shape, dtype: ks.dtype)
+        let vb = vbRaw ?? MLX.zeros(vs.shape, dtype: vs.dtype)
+
+        if qKeys == nil || (prev + numNew) > qKeys!.weight.dim(2) {
+            let b = kq.dim(0), heads = kq.dim(1), qw = kq.dim(3), sw = ks.dim(3)
+            let required = prev + numNew
+            let newCap = computeNewCapacity(currentCap: qKeys?.weight.dim(2) ?? 0, required: required)
+            let addLen = newCap - prev
+            func grow(_ old: MLXArray?, width: Int, dtype: DType) -> MLXArray {
+                let pad = MLX.zeros([b, heads, addLen, width], dtype: dtype)
+                guard let old else { return pad }
+                let trimmed = prev != old.dim(2) ? old[0..., 0..., 0..<prev, 0...] : old
+                return MLX.concatenated([trimmed, pad], axis: 2)
+            }
+            qKeys = QuantizedTensor(
+                weight: grow(qKeys?.weight, width: qw, dtype: kq.dtype),
+                scales: grow(qKeys?.scales, width: sw, dtype: ks.dtype),
+                biases: grow(qKeys?.biases, width: sw, dtype: kb.dtype)
+            )
+            qValues = QuantizedTensor(
+                weight: grow(qValues?.weight, width: qw, dtype: vq.dtype),
+                scales: grow(qValues?.scales, width: sw, dtype: vs.dtype),
+                biases: grow(qValues?.biases, width: sw, dtype: vb.dtype)
+            )
+        }
+        offset += numNew
+        let kw = qKeys!.weight, ksc = qKeys!.scales, kbi = qKeys!.biases
+        let vw = qValues!.weight, vsc = qValues!.scales, vbi = qValues!.biases
+        qKeys = nil; qValues = nil
+        kw[.ellipsis, prev..<offset, 0...] = kq
+        ksc[.ellipsis, prev..<offset, 0...] = ks
+        kbi[.ellipsis, prev..<offset, 0...] = kb
+        vw[.ellipsis, prev..<offset, 0...] = vq
+        vsc[.ellipsis, prev..<offset, 0...] = vs
+        vbi[.ellipsis, prev..<offset, 0...] = vb
+        qKeys = QuantizedTensor(weight: kw, scales: ksc, biases: kbi)
+        qValues = QuantizedTensor(weight: vw, scales: vsc, biases: vbi)
+        return (
+            QuantizedTensor(
+                weight: kw[.ellipsis, 0..<offset, 0...],
+                scales: ksc[.ellipsis, 0..<offset, 0...],
+                biases: kbi[.ellipsis, 0..<offset, 0...]
+            ),
+            QuantizedTensor(
+                weight: vw[.ellipsis, 0..<offset, 0...],
+                scales: vsc[.ellipsis, 0..<offset, 0...],
+                biases: vbi[.ellipsis, 0..<offset, 0...]
+            )
+        )
+    }
+
     /// Rewind the logical write cursor without reallocating backing buffers.
     public func rollback(to newOffset: Int) {
         precondition(newOffset >= 0 && newOffset <= offset)
@@ -53,19 +142,10 @@ public final class KVCache {
     public func reset() {
         keys = nil
         values = nil
+        qKeys = nil
+        qValues = nil
         offset = 0
     }
-}
-
-// MARK: - Additive causal mask
-
-/// Additive causal mask (L, L): position offset+r may attend keys ≤ offset+r.
-/// Built in float32; callers convert to the active dtype.
-func causalMask(length: Int, offset: Int) -> MLXArray {
-    let rows = MLX.arange(0, length, dtype: .int32)[0..., .newAxis] + Int32(offset)
-    let cols = MLX.arange(0, length, dtype: .int32)[.newAxis, 0...] + Int32(offset)
-    let keep = rows .>= cols
-    return MLX.where(keep, MLXArray(0.0), MLXArray(Float32(-Double.infinity)))
 }
 
 // MARK: - Compiled elementwise kernels
@@ -89,12 +169,12 @@ final class DeepseekAttention {
     let oProj: QLinear
     let scale: Float
 
-    init(bag: WeightBag, prefix: String) {
-        func lin(_ key: String) -> QLinear {
-            QLinear(bag: bag, key: "\(prefix).\(key).weight", quantize: bag.quantizeLanguage)
+    init(bag: WeightBag, prefix: String) throws {
+        func lin(_ key: String) throws -> QLinear {
+            try QLinear(bag: bag, key: "\(prefix).\(key).weight", quantize: bag.quantizeLanguage)
         }
-        qkvProj = QLinear.fused([lin("q_proj"), lin("k_proj"), lin("v_proj")])
-        oProj = lin("o_proj")
+        qkvProj = QLinear.fused([try lin("q_proj"), try lin("k_proj"), try lin("v_proj")])
+        oProj = try lin("o_proj")
         scale = pow(Float(SVGModelConfig.headDim), -0.5)
     }
 
@@ -111,11 +191,28 @@ final class DeepseekAttention {
         q = applyRoPE(q, dims: SVGModelConfig.headDim, base: SVGModelConfig.ropeTheta, offset: off)
         k = applyRoPE(k, dims: SVGModelConfig.headDim, base: SVGModelConfig.ropeTheta, offset: off)
 
-        if let cache {
-            (k, v) = cache.update(keys: k, values: v)
+        let out: MLXArray
+        if let cache, cache.bits > 0 {
+            let (qk, qv) = cache.updateQuantized(keys: k, values: v)
+            if l == 1 {
+                let scores = MLX.quantizedMM(
+                    q, qk.weight, scales: qk.scales, biases: qk.biases,
+                    transpose: true, groupSize: KVCache.groupSize, bits: cache.bits, mode: .affine
+                ) * scale
+                let probs = softmax(scores, axis: -1, precise: true)
+                out = MLX.quantizedMM(
+                    probs, qv.weight, scales: qv.scales, biases: qv.biases,
+                    transpose: false, groupSize: KVCache.groupSize, bits: cache.bits, mode: .affine
+                )
+            } else {
+                out = MLXFast.scaledDotProductAttention(queries: q, keys: k, values: v, scale: scale, mask: maskMode)
+            }
+        } else {
+            if let cache {
+                (k, v) = cache.update(keys: k, values: v)
+            }
+            out = MLXFast.scaledDotProductAttention(queries: q, keys: k, values: v, scale: scale, mask: maskMode)
         }
-
-        let out = MLXFast.scaledDotProductAttention(queries: q, keys: k, values: v, scale: scale, mask: maskMode)
         let result = oProj(out.transposed(0, 2, 1, 3).reshaped(b, l, -1))
         return result
     }
@@ -128,19 +225,21 @@ final class DeepseekMLP {
     let downProj: QLinear
     let intermediate: Int
 
-    init(bag: WeightBag, prefix: String, hidden: Int, intermediate: Int) {
+    init(bag: WeightBag, prefix: String, hidden: Int, intermediate: Int) throws {
         let q = bag.quantizeLanguage
+        let defaultBits = 8
+        let targetBits = ProcessInfo.processInfo.environment["MLP_BITS"].flatMap { Int($0) } ?? defaultBits
         self.intermediate = intermediate
-        let gate = QLinear(bag: bag, key: "\(prefix).gate_proj.weight", quantize: q)
-        let up = QLinear(bag: bag, key: "\(prefix).up_proj.weight", quantize: q)
+        let gate = try QLinear(bag: bag, key: "\(prefix).gate_proj.weight", quantize: q, targetBits: targetBits)
+        let up = try QLinear(bag: bag, key: "\(prefix).up_proj.weight", quantize: q, targetBits: targetBits)
         gateUpProj = QLinear.fused([gate, up])
-        downProj = QLinear(bag: bag, key: "\(prefix).down_proj.weight", quantize: q)
+        downProj = try QLinear(bag: bag, key: "\(prefix).down_proj.weight", quantize: q, targetBits: targetBits)
     }
 
-    convenience init(bag: WeightBag, prefix: String) {
-        self.init(bag: bag, prefix: prefix,
-                  hidden: SVGModelConfig.hiddenSize,
-                  intermediate: SVGModelConfig.intermediateSize)
+    convenience init(bag: WeightBag, prefix: String) throws {
+        try self.init(bag: bag, prefix: prefix,
+                      hidden: SVGModelConfig.hiddenSize,
+                      intermediate: SVGModelConfig.intermediateSize)
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
@@ -162,8 +261,8 @@ final class SwitchLinear {
 
     /// Reads a stacked expert tensor; quantizes here unless the remap already
     /// produced a quantized stack (scales/biases present in the bag).
-    init(bag: WeightBag, key: String) {
-        let weight = bag.get("\(key).weight")
+    init(bag: WeightBag, key: String) throws {
+        let weight = try bag.get("\(key).weight")
         bits = bag.expertBits
         if bag.quantizeLanguage {
             if let s = bag.optional("\(key).scales") {
@@ -201,9 +300,11 @@ final class SwitchLinear {
 
     var isQuantized: Bool { scales != nil }
 
-    /// Explicit gather: `lhs` indexes x's flattened batch dims, `rhs` picks experts.
-    func raw(_ x: MLXArray, rhs: MLXArray, lhs: MLXArray, sorted: Bool) -> MLXArray {
-        let lhsU = lhs.dtype == .uint32 ? lhs : lhs.asType(.uint32)
+    /// Explicit gather: `lhs` indexes x's flattened batch dims (pass `nil` with
+    /// sorted 1-D `rhs` so MLX enables `right_sorted_` and dispatches `gather_qmm_rhs`),
+    /// and `rhs` picks experts.
+    func raw(_ x: MLXArray, rhs: MLXArray, lhs: MLXArray?, sorted: Bool) -> MLXArray {
+        let lhsU = lhs.map { $0.dtype == .uint32 ? $0 : $0.asType(.uint32) }
         let rhsU = rhs.dtype == .uint32 ? rhs : rhs.asType(.uint32)
         if let scales {
             return gatherQuantizedMM(x, weight, scales: scales, biases: biases,
@@ -224,12 +325,12 @@ final class SwitchGLU {
     private static let decodeLhsDown = MLX.arange(0, SVGModelConfig.numExpertsPerTok, dtype: .uint32)
         .reshaped(1, SVGModelConfig.numExpertsPerTok)
 
-    init(bag: WeightBag, prefix: String) {
-        let gate = SwitchLinear(bag: bag, key: "\(prefix).switch_mlp.gate_proj")
-        let up = SwitchLinear(bag: bag, key: "\(prefix).switch_mlp.up_proj")
+    init(bag: WeightBag, prefix: String) throws {
+        let gate = try SwitchLinear(bag: bag, key: "\(prefix).switch_mlp.gate_proj")
+        let up = try SwitchLinear(bag: bag, key: "\(prefix).switch_mlp.up_proj")
         intermediate = gate.weight.dim(1)
         gateUpProj = SwitchLinear.fused(gate, up)
-        downProj = SwitchLinear(bag: bag, key: "\(prefix).switch_mlp.down_proj")
+        downProj = try SwitchLinear(bag: bag, key: "\(prefix).switch_mlp.down_proj")
     }
 
     /// x: (N, D); indices: (N, K). Returns (N, K, D).
@@ -240,7 +341,7 @@ final class SwitchGLU {
         let useSorted = n >= 64
         var xa = x.expandedDimensions(axis: 1)                       // (N, 1, D)
         var idx2 = indices
-        var lhs: MLXArray
+        var lhs: MLXArray?
         var order: MLXArray?
         if n == 1 && k == SVGModelConfig.numExpertsPerTok {
             lhs = Self.decodeLhs
@@ -251,18 +352,20 @@ final class SwitchGLU {
             let flat = indices.reshaped(n * k)
             let o = argSort(flat)
             order = o
-            idx2 = MLX.take(flat, o).reshaped(n * k, 1)
-            let rows = (o.asType(.int32) / MLX.arange(k, k + 1, dtype: .int32)).asType(.int32).reshaped(n * k)
+            // Leave lhsIndices nil and rhsIndices 1-D so MLX sets right_sorted_ = true
+            // and dispatches the tiled gather_qmm_rhs / gather_mm_rhs Metal kernel.
+            idx2 = MLX.take(flat, o)
+            let rows = MLX.floorDivide(o.asType(.int32), Int32(k)).reshaped(n * k)
             xa = MLX.take(x, rows, axis: 0).expandedDimensions(axis: 1)   // (N*K, 1, D)
-            lhs = MLX.arange(0, n * k, dtype: .uint32).reshaped(n * k, 1)
+            lhs = nil
         }
         let gu = gateUpProj.raw(xa, rhs: idx2, lhs: lhs, sorted: useSorted)
         let parts = MLX.split(gu, parts: 2, axis: -1)
         let hidden = compiledSwiGLU([parts[0], parts[1]])[0]
         let rhsDown = useSorted ? idx2 : indices
-        let lhsDown: MLXArray
+        let lhsDown: MLXArray?
         if useSorted {
-            lhsDown = lhs
+            lhsDown = nil
         } else if n == 1 && k == SVGModelConfig.numExpertsPerTok {
             lhsDown = Self.decodeLhsDown
         } else {
@@ -277,13 +380,22 @@ final class SwitchGLU {
     }
 }
 
+private let compiledDecodeMoEGate: ([MLXArray]) -> [MLXArray] = MLX.compile(shapeless: false) { args in
+    let x = args[0], weightT = args[1]
+    let logits = MLX.matmul(x.asType(.float32), weightT)
+    let scores = softmax(logits, axis: -1)
+    let topIdx = MLX.argPartition(-scores, kth: SVGModelConfig.numExpertsPerTok - 1, axis: -1)[0..., 0..<SVGModelConfig.numExpertsPerTok]
+    let topWeights = MLX.takeAlong(scores, topIdx, axis: -1)
+    return [topIdx, topWeights]
+}
+
 final class MoEGate {
     let weight: MLXArray                        // (64, 1280) original dtype (for cache export)
     let weightT: MLXArray                       // (1280, 64) float32 pre-transposed for runtime
     let topK: Int
 
-    init(bag: WeightBag, prefix: String) {
-        let w = bag.get("\(prefix).gate.weight")
+    init(bag: WeightBag, prefix: String) throws {
+        let w = try bag.get("\(prefix).gate.weight")
         weight = w
         weightT = w.transposed(-1, -2).asType(.float32)
         topK = SVGModelConfig.numExpertsPerTok
@@ -291,6 +403,10 @@ final class MoEGate {
 
     /// x: (N, D). Returns (indices (N, K) int32, weights (N, K)).
     func callAsFunction(_ x: MLXArray) -> (MLXArray, MLXArray) {
+        if x.dim(0) == 1 && topK == SVGModelConfig.numExpertsPerTok {
+            let out = compiledDecodeMoEGate([x, weightT])
+            return (out[0], out[1])
+        }
         // Upstream computes gate logits + softmax in float32.
         let logits = MLX.matmul(x.asType(.float32), weightT)
         let scores = softmax(logits, axis: -1)
@@ -306,11 +422,11 @@ final class DeepseekMoE {
     let switchMLP: SwitchGLU
     let sharedExperts: DeepseekMLP
 
-    init(bag: WeightBag, prefix: String) {
+    init(bag: WeightBag, prefix: String) throws {
         let mlp = prefix + ".mlp"
-        gate = MoEGate(bag: bag, prefix: mlp)
-        switchMLP = SwitchGLU(bag: bag, prefix: mlp)
-        sharedExperts = DeepseekMLP(
+        gate = try MoEGate(bag: bag, prefix: mlp)
+        switchMLP = try SwitchGLU(bag: bag, prefix: mlp)
+        sharedExperts = try DeepseekMLP(
             bag: bag, prefix: "\(mlp).shared_experts",
             hidden: SVGModelConfig.hiddenSize,
             intermediate: SVGModelConfig.moeIntermediateSize * SVGModelConfig.nSharedExperts)
@@ -336,18 +452,18 @@ final class DeepseekDecoderLayer {
     let inputLayerNorm: RMN
     let postAttentionLayerNorm: RMN
 
-    init(bag: WeightBag, layerIdx: Int) {
+    init(bag: WeightBag, layerIdx: Int) throws {
         let prefix = "language.layers.\(layerIdx)"
-        selfAttn = DeepseekAttention(bag: bag, prefix: "\(prefix).self_attn")
+        selfAttn = try DeepseekAttention(bag: bag, prefix: "\(prefix).self_attn")
         if layerIdx < SVGModelConfig.firstKDenseReplace {
-            mlp = DeepseekMLP(bag: bag, prefix: "\(prefix).mlp")
+            mlp = try DeepseekMLP(bag: bag, prefix: "\(prefix).mlp")
             moe = nil
         } else {
             mlp = nil
-            moe = DeepseekMoE(bag: bag, prefix: prefix)
+            moe = try DeepseekMoE(bag: bag, prefix: prefix)
         }
-        inputLayerNorm = RMN(weight: bag.get("\(prefix).input_layernorm.weight"), eps: SVGModelConfig.rmsNormEps)
-        postAttentionLayerNorm = RMN(weight: bag.get("\(prefix).post_attention_layernorm.weight"), eps: SVGModelConfig.rmsNormEps)
+        inputLayerNorm = RMN(weight: try bag.get("\(prefix).input_layernorm.weight"), eps: SVGModelConfig.rmsNormEps)
+        postAttentionLayerNorm = RMN(weight: try bag.get("\(prefix).post_attention_layernorm.weight"), eps: SVGModelConfig.rmsNormEps)
     }
 
     func callAsFunction(_ x: MLXArray, maskMode: MLXFast.ScaledDotProductAttentionMaskMode, cache: KVCache?) -> MLXArray {
@@ -372,14 +488,15 @@ public final class DeepseekLanguageModel {
     let layers: [DeepseekDecoderLayer]
     let norm: RMN
 
-    init(bag: WeightBag) {
-        embed = QEmbedding(bag: bag, key: "language.embed_tokens.weight", quantize: bag.quantizeLanguage)
+    init(bag: WeightBag) throws {
+        embed = try QEmbedding(bag: bag, key: "language.embed_tokens.weight", quantize: bag.quantizeLanguage)
         var ls: [DeepseekDecoderLayer] = []
+        ls.reserveCapacity(SVGModelConfig.numHiddenLayers)
         for i in 0..<SVGModelConfig.numHiddenLayers {
-            ls.append(DeepseekDecoderLayer(bag: bag, layerIdx: i))
+            ls.append(try DeepseekDecoderLayer(bag: bag, layerIdx: i))
         }
         layers = ls
-        norm = RMN(weight: bag.get("language.norm.weight"), eps: SVGModelConfig.rmsNormEps)
+        norm = RMN(weight: try bag.get("language.norm.weight"), eps: SVGModelConfig.rmsNormEps)
     }
 
     public func makeCaches() -> [KVCache] {

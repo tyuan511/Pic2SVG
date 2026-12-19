@@ -70,19 +70,29 @@ public enum ImagePreprocess {
                                        toWidth: rw, toHeight: rh)
 
         let padValue = ((Float(127) / 255.0) - 0.5) / 0.5
-        var out = [Float](repeating: padValue, count: resolution * resolution * 3)
         let offX = (resolution - rw) / 2
         let offY = (resolution - rh) / 2
         let rowElems = rw * 3
-        resized.withUnsafeBufferPointer { srcBuf in
-            out.withUnsafeMutableBufferPointer { dstBuf in
+        let outRowStride = resolution * 3
+        let invScale: Float = 2.0 / 255.0
+        let out = [Float](unsafeUninitializedCapacity: resolution * outRowStride) { buf, initializedCount in
+            initializedCount = resolution * outRowStride
+            guard let dst = buf.baseAddress else { return }
+            resized.withUnsafeBufferPointer { srcBuf in
                 let src = srcBuf.baseAddress!
-                let dst = dstBuf.baseAddress!
-                DispatchQueue.concurrentPerform(iterations: rh) { y in
-                    let srcRow = y * rowElems
-                    let dstRow = ((y + offY) * resolution + offX) * 3
-                    for x in 0..<rowElems {
-                        dst[dstRow + x] = ((src[srcRow + x] / 255.0) - 0.5) / 0.5
+                DispatchQueue.concurrentPerform(iterations: resolution) { y in
+                    let dstRow = dst + y * outRowStride
+                    if y < offY || y >= offY + rh {
+                        for x in 0..<outRowStride { dstRow[x] = padValue }
+                    } else {
+                        let leftElems = offX * 3
+                        let rightStart = leftElems + rowElems
+                        for x in 0..<leftElems { dstRow[x] = padValue }
+                        let srcRow = src + (y - offY) * rowElems
+                        for x in 0..<rowElems {
+                            dstRow[leftElems + x] = srcRow[x] * invScale - 1.0
+                        }
+                        for x in rightStart..<outRowStride { dstRow[x] = padValue }
                     }
                 }
             }
@@ -162,29 +172,35 @@ public enum ImagePreprocess {
         let rotated = exifOrientation >= 5          // 5..8 swap width/height
         let (w, h) = rotated ? (ih, iw) : (iw, ih)
 
-        var out = [UInt8](repeating: 255, count: w * h * 4)
-        for v in 0..<h {
-            for u in 0..<w {
-                // (sx, sy) = stored-orientation coords for oriented pixel (u, v)
-                var sx: Int, sy: Int
-                switch exifOrientation {
-                case 1: (sx, sy) = (u, v)                          // up
-                case 2: (sx, sy) = (iw - 1 - u, v)                 // upMirrored
-                case 3: (sx, sy) = (iw - 1 - u, ih - 1 - v)        // down
-                case 4: (sx, sy) = (u, ih - 1 - v)                 // downMirrored
-                case 5: (sx, sy) = (v, u)                          // leftMirrored (transpose)
-                case 6: (sx, sy) = (v, ih - 1 - u)                 // right (90° CW display)
-                case 7: (sx, sy) = (iw - 1 - v, ih - 1 - u)        // rightMirrored (transverse)
-                case 8: (sx, sy) = (iw - 1 - v, u)                 // left (90° CCW display)
-                default: (sx, sy) = (u, v)
+        let out = [UInt8](unsafeUninitializedCapacity: w * h * 4) { buf, initializedCount in
+            initializedCount = w * h * 4
+            guard let dstPtr = buf.baseAddress else { return }
+            raw.withUnsafeBufferPointer { srcBuf in
+                let srcPtr = srcBuf.baseAddress!
+                DispatchQueue.concurrentPerform(iterations: h) { v in
+                    for u in 0..<w {
+                        // (sx, sy) = stored-orientation coords for oriented pixel (u, v)
+                        let sx: Int, sy: Int
+                        switch exifOrientation {
+                        case 1: (sx, sy) = (u, v)                          // up
+                        case 2: (sx, sy) = (iw - 1 - u, v)                 // upMirrored
+                        case 3: (sx, sy) = (iw - 1 - u, ih - 1 - v)        // down
+                        case 4: (sx, sy) = (u, ih - 1 - v)                 // downMirrored
+                        case 5: (sx, sy) = (v, u)                          // leftMirrored (transpose)
+                        case 6: (sx, sy) = (v, ih - 1 - u)                 // right (90° CW display)
+                        case 7: (sx, sy) = (iw - 1 - v, ih - 1 - u)        // rightMirrored (transverse)
+                        case 8: (sx, sy) = (iw - 1 - v, u)                 // left (90° CCW display)
+                        default: (sx, sy) = (u, v)
+                        }
+                        // CGBitmapContext memory row 0 is the top scanline: index directly.
+                        let src = (sy * iw + sx) * 4
+                        let dst = (v * w + u) * 4
+                        dstPtr[dst + 0] = srcPtr[src + 0]
+                        dstPtr[dst + 1] = srcPtr[src + 1]
+                        dstPtr[dst + 2] = srcPtr[src + 2]
+                        dstPtr[dst + 3] = srcPtr[src + 3]
+                    }
                 }
-                // CGBitmapContext memory row 0 is the top scanline: index directly.
-                let src = (sy * iw + sx) * 4
-                let dst = (v * w + u) * 4
-                out[dst + 0] = raw[src + 0]
-                out[dst + 1] = raw[src + 1]
-                out[dst + 2] = raw[src + 2]
-                out[dst + 3] = raw[src + 3]
             }
         }
         return (out, w, h)
